@@ -1,0 +1,144 @@
+.task-basics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px 20px;
+}
+.mapping-mode { display: flex; }
+.mapping-mode button { height: 36px; flex: 1; }
+.mapping-mode button:first-child { border-radius: 6px 0 0 6px; }
+.mapping-mode button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.mapping-mode button[aria-pressed="true"] {
+  position: relative;
+  font-weight: 600;
+  color: var(--blue);
+  background: var(--soft);
+  border-color: #7ea7fa;
+}
+
+.sql-editor { font-size: 13px; color: var(--body); }
+.sql-editor h3 { color: var(--ink); }
+.sql-help { color: #60728e; font-size: 12px; }
+.sql-frame { border: 1px solid #d5deed; border-radius: 8px; overflow: hidden; margin-bottom: 12px; }
+.sql-frame:focus-within { border-color: #80a7fb; box-shadow: 0 0 0 2px #235fe30e; }
+.sql-frame .alert { margin: 0; }
+.sql-assist { background: #f7f9fd; border-bottom: 1px solid var(--line); padding: 9px 13px; }
+.sql-table-tools, .sql-actions, .sql-meta, .sql-columns {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.sql-table-tools button:first-child { max-width: 100%; }
+.sql-table-tools button:first-child span { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.sql-table-tools button + small { flex: 1; }
+.sql-columns { overflow-y: auto; max-height: 80px; padding: 4px 2px; gap: 5px; }
+.sql-columns button {
+  color: #425677;
+  padding: 2px 7px;
+  min-height: 24px;
+  max-width: 100%;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.sql-code { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.sql-code > div, .sql-code textarea {
+  padding: 12px;
+  font: 13px/23px Consolas, "Microsoft YaHei", monospace;
+  font-variant-ligatures: none;
+  white-space: pre;
+}
+.sql-code > div {
+  background: #f7f9fd;
+  color: #8592aa;
+  text-align: right;
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+  height: 0;
+  min-height: 100%;
+  user-select: none;
+}
+.sql-code textarea { border: 0; border-radius: 0; min-height: 139px; color: #163669; tab-size: 4; }
+.sql-code textarea:focus-visible { outline: none; }
+.sql-code textarea::placeholder { color: #8292ab; }
+.sql-actions { background: #fbfcff; border-top: 1px solid var(--line); padding: 7px 12px; }
+.sql-actions button.sql-check {
+  min-height: 31px;
+  padding: 4px 11px;
+  background: var(--soft);
+  border-color: #c7dbff;
+  color: var(--blue);
+}
+.sql-meta { margin: 12px 0; font-size: 12px; color: var(--muted); gap: 6px 9px; }
+.sql-meta > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.sql-meta code { color: #435879; background: #f2f5f9; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+.sql-warnings {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  color: #915313;
+  font-size: 13px;
+  padding: 11px 13px;
+  margin: 12px 0 16px;
+  background: #fff8e9;
+  border: 1px solid #f6dfb5;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.sql-warnings > svg { margin-top: 2px; }
+.sql-warnings ul { margin: 4px 0 0; padding-left: 17px; max-height: 132px; overflow-y: auto; }
+.sql-warnings li + li { margin-top: 3px; }
+.sql-warnings li { color: #354761; }
+.sql-warnings li b { color: #915313; font-size: 12px; margin-right: 8px; }
+.sql-warnings b[data-level="BLOCKING"] { color: #ad342a; }
+.sql-warnings b[data-level="INFO"] { color: #285992; }
+button.sql-warning-link {
+  border: 0;
+  min-height: 23px;
+  padding: 3px 7px;
+  margin-left: 6px;
+  font-size: 12px;
+  border-radius: 4px;
+  background: #fff5e1;
+  color: #93530a;
+}
+.sql-warnings[data-level="BLOCKING"], button.sql-warning-link[data-level="BLOCKING"] {
+  background: #fff2f0; color: #ad342a; border-color: #f4ccc7;
+}
+.sql-warnings[data-level="INFO"], button.sql-warning-link[data-level="INFO"] {
+  background: #f1f7ff; color: #285992; border-color: #cddff6;
+}
+.sql-mappings { max-height: 314px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.sql-row {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
+  padding: 7px 13px;
+}
+.sql-row > svg { color: #99a7bd; }
+.sql-row + .sql-row { border-top: 1px solid var(--line); }
+.sql-row.sql-titles {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-size: 12px;
+  color: var(--muted);
+  background: #f7f9fc;
+}
+.sql-result { display: flex; align-items: baseline; gap: 4px 9px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.sql-row select { width: 100%; height: 33px; padding: 4px 8px; }
+.sql-row select.sql-unmatched { background: #fffaf2; border-color: #efc786; color: #93530a; }
+.lineage-sources { display: grid; gap: 7px; min-width: 0; }
+.lineage-sources .lineage-side { white-space: normal; overflow-wrap: anywhere; padding: 13px; text-align: left; }
+@media (max-width: 640px) {
+  .task-basics { grid-template-columns: minmax(0, 1fr); }
+  .sql-actions { gap: 5px; }
+  .sql-actions small:nth-of-type(2) { display: none; }
+  .sql-row { padding: 7px; gap: 5px; }
+  .sql-row select { padding-inline: 4px; }
+  .sql-table-tools button + small { flex-basis: auto; }
+}

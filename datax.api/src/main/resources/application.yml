@@ -1,0 +1,29 @@
+server:
+  address: 127.0.0.1
+  port: ${API_PORT:8090}
+spring:
+  application:
+    name: datax.api
+  datasource:
+    url: jdbc:mysql://localhost:3306/datax?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 8
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+  sql:
+    init:
+      mode: always
+      encoding: UTF-8
+  task:
+    scheduling:
+      pool:
+        size: 3
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+datax:
+  worker: ${DATAX_WORKER_URL:http://127.0.0.1:8091}
+  key-file: ${DATAX_KEY_FILE:.runtime/source.key}

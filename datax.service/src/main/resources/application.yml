@@ -1,0 +1,12 @@
+server:
+  address: 127.0.0.1
+  port: 8091
+spring:
+  application:
+    name: datax.service
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+datax:
+  home: ${DATAX_HOME:.runtime/datax}
+  java: ${DATAX_JAVA:}

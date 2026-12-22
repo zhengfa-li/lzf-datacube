@@ -1,0 +1,111 @@
+/* 查询试跑及日期变量 */
+.sql-variables, .sql-date, .schedule-row, .schedule-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sql-variables { padding: 8px 12px; gap: 6px; border-block-end: 1px solid var(--line); }
+.sql-variables button {
+  min-height: 25px;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font: 12px Consolas, monospace;
+  background: var(--soft);
+  border-color: transparent;
+  color: #275abc;
+}
+.sql-date { gap: 6px; }
+.sql-vars-guide { margin-left: auto; min-width: 0; overflow-wrap: anywhere; }
+.sql-vars-guide summary { cursor: pointer; color: var(--blue); }
+.sql-vars-guide[open] { flex-basis: 100%; margin: 5px 0; }
+.sql-vars-guide p { margin-block: 7px; }
+.sql-vars-guide span { display: inline-block; margin-right: 12px; }
+.sql-vars-guide code { color: var(--ink); }
+.sql-date input[type="date"] {
+  padding-block: 3px;
+  width: auto;
+  min-width: 115px;
+  max-width: 100%;
+  height: 31px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.sql-preview { border-radius: 7px; border: 1px solid var(--border); overflow: hidden; margin: 8px 0 14px; }
+.sql-preview .sql-actions { border-top: 0; }
+.sql-preview .scroll-x { max-height: 285px; }
+.sql-preview th { position: sticky; top: 0; background: #f3f6fb; }
+.sql-preview th, .sql-preview td { padding: 8px 12px; }
+.sql-preview th small { margin: 0; font-weight: 400; }
+.sql-preview .sample-value { max-width: 310px; }
+.sql-preview strong { color: var(--ink); }
+
+/* 历史任务操作使用浏览器浮层，避免表格的滚动区域裁切菜单。 */
+.schedule-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 150px;
+  padding: 6px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px #15234220;
+}
+.schedule-menu:popover-open { display: grid; gap: 1px; }
+.schedule-menu button.link {
+  min-height: 38px;
+  padding: 8px 11px;
+  justify-content: start;
+  text-align: left;
+  gap: 9px;
+}
+.schedule-menu button.link:hover:not(:disabled) { background: var(--soft); text-decoration: none; }
+.schedule-menu button.link.danger:hover:not(:disabled) { background: #fff1f1; }
+.badge.RETRY_WAIT, .badge.CANCELLING { color: #a95808; background: #fff0d5; }
+.schedule-info { margin: 8px 0 14px; }
+.schedule-info b { color: #a95808; font-weight: 500; }
+.schedule-row strong { color: var(--ink); font-size: 13px; }
+.schedule-row h3 { color: var(--ink); }
+.schedule-history { margin-top: 6px; font-size: 13px; }
+.schedule-history > article { border-top: 1px solid var(--line); padding: 12px 0; }
+.schedule-history > article:last-child { padding-bottom: 0; }
+.schedule-history .schedule-row + .schedule-row { margin-top: 8px; }
+.schedule-history p { margin: 8px 0 0; overflow-wrap: anywhere; white-space: pre-line; }
+.schedule-history .schedule-error { color: #bf3344; }
+.schedule-history progress {
+  flex: 1;
+  min-width: 90px;
+  max-width: 180px;
+  height: 8px;
+  accent-color: var(--blue);
+}
+@media (max-width: 640px) {
+  .sql-editor .sql-actions { gap: 6px 8px; }
+  .sql-editor .sql-actions small { display: none; }
+  .sql-editor .sql-date { width: 100%; }
+  .sql-actions .spacer { display: none; }
+  .sql-preview .sql-actions .spacer { display: initial; }
+  .schedule-history .schedule-row { gap: 6px; }
+  .schedule-history progress { flex-basis: 58%; }
+  .schedule-history small { width: 100%; }
+  .schedule-row > span.spacer { min-width: 6px; }
+  .schedule-list table, .schedule-list tbody, .schedule-list tr, .schedule-list td { display: block; }
+  .schedule-list thead { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; overflow: hidden; }
+  .schedule-list tr { padding: 10px 0; border-top: 1px solid var(--border); }
+  .schedule-list td { position: relative; padding: 5px 12px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .schedule-list td:not(:first-child, :last-child) { padding-left: 92px; }
+  .schedule-list td:not([colspan]):first-child .name { white-space: normal; text-align: left; }
+  .schedule-list td:not([colspan]):first-child { padding-bottom: 10px; }
+  .schedule-list td:not([colspan]):last-child { margin-top: 6px; }
+  .schedule-list .actions { flex-wrap: wrap; gap: 8px 15px; }
+  .schedule-list td::before { position: absolute; left: 12px; font-size: 12px; color: var(--muted); }
+  .schedule-task-list td:nth-child(2)::before { content: '来源与目标'; }
+  .schedule-task-list td:nth-child(3)::before { content: '读写方式'; }
+  .schedule-flow-list td:nth-child(2)::before { content: '同步任务'; }
+  .schedule-task-list td:nth-child(4)::before, .schedule-flow-list td:nth-child(3)::before { content: '调度计划'; }
+  .schedule-task-list td:nth-child(5)::before, .schedule-flow-list td:nth-child(4)::before { content: '最近运行'; }
+  .schedule-list .clip { max-width: 100%; white-space: normal; }
+}

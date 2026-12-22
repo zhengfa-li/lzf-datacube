@@ -1,0 +1,10 @@
+**/target/
+**/node_modules/
+**/dist/
+.runtime/
+.idea/
+*.iml
+*.log
+.env
+*.key
+*.pid

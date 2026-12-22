@@ -1,0 +1,16 @@
+.history-date, .history-date label, .history-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.history-date input[type="date"] { width: 146px; color: var(--body); }
+.history-date .icon { margin-left: -4px; }
+.history-pager { margin-left: auto; gap: 4px; font-variant-numeric: tabular-nums; }
+.wf-history .history-date { align-items: end; gap: 0; margin-top: 8px; }
+.wf-history .history-date label { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.wf-history .history-date input[type="date"] { width: 100%; font-size: 12px; padding: 5px; height: 30px; }
+.wf-history .history-date .icon { margin-left: 0; }
+.wf-history .history-pager { margin: 4px auto 0; }

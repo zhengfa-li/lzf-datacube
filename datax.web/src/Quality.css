@@ -1,0 +1,21 @@
+.quality-scope, .quality-editor { display: grid; gap: 14px; overflow-wrap: anywhere; font-size: 13px; }
+.quality-scope { gap: 4px; padding: 12px 15px; border-radius: 6px; background: var(--soft); color: var(--body); margin-bottom: 12px; }
+.quality-scope strong { color: var(--ink); font-size: 14px; }
+.quality-editor .check { align-items: flex-start; }
+.quality-editor .check input { flex: none; margin-top: 2px; }
+.quality-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.quality-day { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.quality-day input[type="date"] { width: auto; }
+.quality-panel .tabs { gap: 14px; }
+.quality-panel .scroll-x { border: 1px solid var(--border); border-radius: 6px; }
+.quality-panel th, .quality-panel td { padding: 10px 12px; }
+.quality-panel th { border-top: 0; }
+.quality-panel td { max-width: 210px; white-space: normal; overflow-wrap: anywhere; }
+.quality-panel .actions { flex-wrap: wrap; }
+.quality-panel .quality-error { min-width: 145px; color: #aa263b; }
+.quality-empty { text-align: center; padding: 24px 8px; color: var(--muted); }
+@media (max-width: 600px) {
+  .quality-panel table { min-width: 640px; }
+  .quality-toolbar small { flex-basis: 100%; }
+  .quality-panel .tabs { gap: 9px; }
+}

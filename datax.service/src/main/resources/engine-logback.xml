@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!-- 子进程仅输出到管道，避免在 DataX 目录落盘任务参数和脏数据。 -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <charset>UTF-8</charset>
+            <pattern>%msg%n%ex{short}</pattern>
+        </encoder>
+    </appender>
+    <logger name="com.alibaba.datax.core.Engine" level="ERROR"/>
+    <logger name="com.alibaba.datax.core.statistics.plugin.task.StdoutPluginCollector" level="OFF"/>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

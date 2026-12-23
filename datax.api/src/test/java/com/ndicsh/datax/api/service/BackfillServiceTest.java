@@ -1,11 +1,14 @@
 package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.ndicsh.datax.api.dto.WorkflowGraph.External;
+import com.ndicsh.datax.api.dto.WorkflowGraph.Node;
 import com.ndicsh.datax.api.entity.Backfill;
 import com.ndicsh.datax.api.entity.QualityResult;
 import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.entity.TaskRun;
+import com.ndicsh.datax.api.entity.Workflow;
 import com.ndicsh.datax.api.mapper.BackfillMapper;
 import com.ndicsh.datax.api.mapper.QualityResultMapper;
 import com.ndicsh.datax.api.mapper.QualityRuleMapper;
@@ -23,6 +26,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -36,14 +40,15 @@ class BackfillServiceTest {
     private final TaskService tasks = mock(TaskService.class);
     private final RunService runs = mock(RunService.class);
     private final TaskRunMapper taskRuns = mock(TaskRunMapper.class);
-    private final JobFactory jobs = mock(JobFactory.class);
     private final QualityService quality = mock(QualityService.class);
     private final QualityResultMapper results = mock(QualityResultMapper.class);
     private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
     private final WorkflowRecheck rechecks = new WorkflowRecheck(tasks, taskRuns, mock(QualityRuleMapper.class),
             results, quality);
-    private final BackfillService service = new BackfillService(batches, tasks, runs, jobs, mock(WorkflowService.class),
-            mock(WorkflowStore.class), mock(CatalogService.class), new TransactionTemplate(manager),
+    private final WorkflowService flows = mock(WorkflowService.class);
+    private final WorkflowStore store = mock(WorkflowStore.class);
+    private final BackfillService service = new BackfillService(batches, tasks, runs, flows,
+            store, mock(CatalogService.class), new TransactionTemplate(manager),
             quality, rechecks, taskRuns);
 
     private final Backfill batch = new Backfill();
@@ -75,7 +80,7 @@ class BackfillServiceTest {
         run.setId(64L);
         run.setTaskId(5L);
         run.setStatus("SUCCEEDED");
-        run.setEndTime(LocalDateTime.now());
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
         run.setBusinessDate(DAY);
         run.setTriggerType("BACKFILL");
         run.setBackfillId(8L);
@@ -103,6 +108,48 @@ class BackfillServiceTest {
     }
 
     @Test
+    void invalidExternalMappingCannotBeBypassedByStartingAWorkflowBackfill() {
+        Workflow flow = new Workflow();
+        flow.setProjectId(2L);
+        flow.setNodes(List.of(new Node("a", "TASK", 5L, 10, 10, "订单", null, null, null, false,
+                new External(6L, "SAME_DAY", null, false))));
+        when(flows.find(7L)).thenReturn(flow);
+        when(store.lock(7L)).thenReturn(flow);
+        when(store.expand(flow)).thenReturn(flow);
+        doThrow(new BusinessException("外部上游目标已变更")).when(flows).checkDependencies(flow.getNodes());
+        assertThatThrownBy(() -> service.submit(7L, true, DAY, DAY)).hasMessageContaining("外部上游");
+        verify(batches, never()).insert(any(Backfill.class));
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void rejectsInvalidStrongRuleBeforeTheFirstDayIsQueued() {
+        doThrow(new BusinessException("质量强规则 #7，目标列不存在")).when(tasks).requireRunnable(task);
+        assertThatThrownBy(() -> service.submit(5L, false, DAY, DAY.plusDays(2))).hasMessageContaining("强规则 #7");
+        assertThat(task.getBusinessDate()).isEqualTo(DAY);
+        assertThat(task.getBackfill()).isTrue();
+        verify(batches, never()).insert(any(Backfill.class));
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void unknownExecutionHoldsTheDayEvenWhenCancellingUntilStoppedIsConfirmed() {
+        run.setStatus("UNKNOWN");
+        service.advance();
+        assertThat(batch.getStatus()).isEqualTo("RUNNING");
+        assertThat(batch.getMessage()).contains("#64");
+        batch.setStatus("CANCELLING");
+        service.advance();
+        assertThat(batch.getStatus()).isEqualTo("CANCELLING");
+        assertThat(batch.getCompletedDays()).isZero();
+        verify(runs, never()).cancel(64L);
+        run.setStatus("FAILED");
+        service.advance();
+        assertThat(batch.getStatus()).isEqualTo("CANCELLED");
+        verifyNoInteractions(quality);
+    }
+
+    @Test
     void waitsForStrongRulesThenAdvancesOnlyOneDay() {
         when(quality.gate(run, 5L)).thenReturn(QualityService.Gate.PENDING, QualityService.Gate.PASSED);
         service.advance();
@@ -117,8 +164,23 @@ class BackfillServiceTest {
     }
 
     @Test
+    void waitsForRestartRecoveryEvenIfTheOriginalDeadlinePassedDuringDowntime() {
+        run.setTargetKey("warehouse");
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(5));
+        run.setQualityDeadline(run.getEndTime().plusSeconds(60));
+        when(quality.gate(run, 5L)).thenReturn(QualityService.Gate.PENDING, QualityService.Gate.PASSED);
+        service.advance();
+        assertThat(batch.getStatus()).isEqualTo("RUNNING");
+        assertThat(batch.getCompletedDays()).isZero();
+        run.setQualityDeadline(null);
+        service.advance();
+        assertThat(batch.getCurrentDate()).isEqualTo(DAY.plusDays(1));
+        assertThat(batch.getCompletedDays()).isOne();
+    }
+
+    @Test
     void timesOutWithNoAutomaticResultAndIdentifiesWrittenDayInHistory() {
-        run.setEndTime(LocalDateTime.now().minusSeconds(61));
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusSeconds(61));
         when(quality.gate(run, 5L)).thenReturn(QualityService.Gate.PENDING);
         service.advance();
         assertThat(batch.getStatus()).isEqualTo("FAILED");
@@ -208,7 +270,7 @@ class BackfillServiceTest {
         assertThat(done.getTotalDays()).isOne();
         assertThat(done.getResumeOfId()).isEqualTo(batch.getId());
         assertThat(batch.getStatus()).isEqualTo("FAILED");
-        verifyNoInteractions(jobs);
+        verify(tasks, never()).requireRunnable(any());
         verify(runs, never()).dispatch(any());
     }
 

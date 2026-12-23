@@ -1,12 +1,12 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -23,7 +23,7 @@ import static org.mockito.Mockito.when;
 class SchemaCheckServiceTest {
     private final CatalogService catalog = mock(CatalogService.class);
     private final MetadataService metadata = mock(MetadataService.class);
-    private final SchemaCheckService schemas = new SchemaCheckService(catalog, metadata, new ObjectMapper());
+    private final SchemaCheckService schemas = new SchemaCheckService(catalog, metadata, new JsonMapper());
     private final Source source = new Source();
     private final Source target = new Source();
     private final SyncTask task = new SyncTask();
@@ -88,8 +88,12 @@ class SchemaCheckServiceTest {
     private JobFactory factory(boolean sql) {
         source.setHost("reader");
         target.setHost("writer");
-        source.setSecret("sealed");
-        target.setSecret("sealed");
+        for (Source connection : List.of(source, target)) {
+            connection.setDbType("MYSQL");
+            connection.setPort(3306);
+            connection.setDatabaseName("demo");
+            connection.setSecret("sealed");
+        }
         SecretStore secrets = mock(SecretStore.class);
         when(secrets.open("sealed")).thenReturn("sample");
         task.setSourceTable("orders");

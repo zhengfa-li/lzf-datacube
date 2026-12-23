@@ -9,8 +9,9 @@ import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.mapper.WorkflowMapper;
 import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
 import com.ndicsh.datax.api.service.RunService.Dispatch;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -31,13 +32,11 @@ import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 保留工作流实例快照，服务重启后按已关联的子实例继续推进。 */
-@Slf4j
 @Component
-@RequiredArgsConstructor
 class WorkflowScheduler {
+    private static final Logger log = LoggerFactory.getLogger(WorkflowScheduler.class);
     private static final long TICK_INTERVAL_MILLIS = 1_000L;
-    private static final int MAX_IN_FLIGHT = 2;
-    private static final Set<String> EXECUTING = Set.of("QUEUED", "RUNNING", "RETRY_WAIT");
+    private static final Set<String> EXECUTING = TargetWriteGuard.OCCUPIED;
     private static final DateTimeFormatter DEADLINE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(SchedulingSql.ZONE);
     private final WorkflowService service;
@@ -50,11 +49,32 @@ class WorkflowScheduler {
     private final AlertService alerts;
     private final QualityService quality;
     private final WorkflowUpstream upstream;
+    private final int parallelism;
+
+    public WorkflowScheduler(WorkflowService service, WorkflowStore store, WorkflowMapper workflows,
+                             WorkflowRunMapper instances, RunService runs, TaskRunMapper taskRuns,
+                             TransactionTemplate transaction, AlertService alerts, QualityService quality,
+                             WorkflowUpstream upstream, @Value("${datax.parallelism}") int parallelism) {
+        if (parallelism < 1) {
+            throw new IllegalArgumentException("datax.parallelism 必须大于 0");
+        }
+        this.service = service;
+        this.store = store;
+        this.workflows = workflows;
+        this.instances = instances;
+        this.runs = runs;
+        this.taskRuns = taskRuns;
+        this.transaction = transaction;
+        this.alerts = alerts;
+        this.quality = quality;
+        this.upstream = upstream;
+        this.parallelism = parallelism;
+    }
 
     @Scheduled(fixedDelay = TICK_INTERVAL_MILLIS)
     public void tick() {
         var due = workflows.selectList(lambdaQuery(Workflow.class).select(Workflow::getId)
-                .eq(Workflow::getEnabled, true).le(Workflow::getNextRunTime, LocalDateTime.now())
+                .eq(Workflow::getEnabled, true).le(Workflow::getNextRunTime, LocalDateTime.now(SchedulingSql.ZONE))
                 .orderByAsc(Workflow::getNextRunTime).last("LIMIT 32"));
         for (Workflow flow : due) {
             try {
@@ -76,8 +96,8 @@ class WorkflowScheduler {
 
     private void advance(long id) {
         // 子实例编号和节点快照在同一事务中提交。网络调用放在提交之后。
-        List<Dispatch> submissions = new ArrayList<>(MAX_IN_FLIGHT);
-        List<Long> cancellations = new ArrayList<>(MAX_IN_FLIGHT);
+        List<Dispatch> submissions = new ArrayList<>();
+        List<Long> cancellations = new ArrayList<>();
         transaction.executeWithoutResult(tx -> step(id, submissions, cancellations));
         for (Dispatch dispatch : submissions) {
             try {
@@ -110,7 +130,7 @@ class WorkflowScheduler {
         }
         return taskRuns.selectList(lambdaQuery(TaskRun.class)
                 .select(TaskRun::getId, TaskRun::getStatus, TaskRun::getMessage, TaskRun::getEndTime,
-                        TaskRun::getQualitySnapshot)
+                        TaskRun::getQualitySnapshot, TaskRun::getQualityDeadline, TaskRun::getTargetKey)
                 .in(TaskRun::getId, ids))
                 .stream().collect(Collectors.toMap(TaskRun::getId, Function.identity()));
     }
@@ -138,7 +158,7 @@ class WorkflowScheduler {
         boolean cancelling = WorkflowStore.CANCELLING.equals(run.getStatus());
         WorkflowGraph graph = store.decode(run.getGraphJson());
         Map<Long, TaskRun> states = executingRuns(graph);
-        int slots = MAX_IN_FLIGHT - taskRuns.selectCount(lambdaQuery(TaskRun.class)
+        int slots = parallelism - taskRuns.selectCount(lambdaQuery(TaskRun.class)
                 .in(TaskRun::getStatus, "QUEUED", "RUNNING")).intValue();
         Map<String, Node> updated = new LinkedHashMap<>(graph.nodes().size());
         for (Node previous : graph.nodes()) {
@@ -150,7 +170,8 @@ class WorkflowScheduler {
                 if (!cancelling && current != null && "SUCCEEDED".equals(current.getStatus())) {
                     node = completedNode(previous, current);
                 }
-                if (cancelling && EXECUTING.contains(node.status())) {
+                // 结果待核对时保留工作流和写入占用，重复发取消请求无法确认原进程是否已结束。
+                if (cancelling && EXECUTING.contains(node.status()) && !"UNKNOWN".equals(node.status())) {
                     cancellations.add(node.runId());
                 }
             } else if ("WAITING".equals(previous.status())) {
@@ -180,7 +201,8 @@ class WorkflowScheduler {
             run.setGraphJson(store.encode(new WorkflowGraph(nodes, graph.edges())));
         }
         boolean finished = nodes.stream()
-                .noneMatch(n -> EXECUTING.contains(n.status()) || "WAITING".equals(n.status()) || "READY".equals(n.status()));
+                .noneMatch(n -> EXECUTING.contains(n.status()) || "WAITING".equals(n.status())
+                        || "READY".equals(n.status()));
         if (finished) {
             finish(run, nodes, cancelling);
             alerts.workflowFinished(run);
@@ -203,7 +225,7 @@ class WorkflowScheduler {
                             && "FAILED".equals(n.status())).map(Node::message).findFirst()
                     .orElse("有节点未成功，依赖该节点的分支已跳过"));
         }
-        run.setEndTime(LocalDateTime.now());
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
     }
 
     /** 内部依赖完成后才开始等外部产出。等待期间不预留子实例，重启后按原截止时间继续判断。 */
@@ -214,7 +236,8 @@ class WorkflowScheduler {
         if (!hasSlot && !canWait) {
             return node.state(null, "WAITING", "等待执行通道");
         }
-        String issue = node.external() == null ? null : upstream.issue(node, parent.getProjectId(), parent.getBusinessDate());
+        String issue = node.external() == null ? null
+                : upstream.issue(node, parent.getProjectId(), parent.getBusinessDate());
         if (issue == null) {
             return hasSlot ? node.state(null, "READY", "等待派发") : node.state(null, "WAITING", "等待执行通道");
         }
@@ -223,7 +246,8 @@ class WorkflowScheduler {
             long now = System.currentTimeMillis();
             if (node.externalDeadline() == null) {
                 long deadline = now + TimeUnit.MINUTES.toMillis(node.external().waitMinutes());
-                return node.waitingForExternal(deadline, issue + "，等待至 " + DEADLINE_TIME.format(Instant.ofEpochMilli(deadline)));
+                String deadlineText = DEADLINE_TIME.format(Instant.ofEpochMilli(deadline));
+                return node.waitingForExternal(deadline, issue + "，等待至 " + deadlineText);
             }
             if (now < node.externalDeadline()) {
                 return node;
@@ -242,6 +266,9 @@ class WorkflowScheduler {
         try {
             Dispatch dispatch = parent.getBusinessDate() == null ? runs.reserve(node.taskId(), false, true)
                     : runs.reserve(node.taskId(), false, true, parent.getBusinessDate(), parent.getBackfillId());
+            if (dispatch == null) {
+                return node.state(null, "READY", "等待目标表完成质量检测");
+            }
             TaskRun run = dispatch.run();
             if (dispatch.plan() != null) {
                 submissions.add(dispatch);

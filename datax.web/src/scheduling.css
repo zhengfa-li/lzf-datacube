@@ -1,0 +1,16 @@
+.cron-actions, .task-bulk, .task-check { display: flex; align-items: center; gap: 10px; }
+.cron-actions, .task-bulk { flex-wrap: wrap; color: var(--body); font-size: 13px; }
+.cron-actions { gap: 8px 18px; }
+.cron-times {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+}
+.task-bulk { padding: 10px 20px; border-top: 1px solid var(--line); background: var(--soft); }
+.task-bulk .alert { flex: 1 1 100%; display: grid; justify-items: start; margin: 0; overflow-wrap: anywhere; }
+.task-check button { min-width: 0; }
+.task-check input { flex: none; }

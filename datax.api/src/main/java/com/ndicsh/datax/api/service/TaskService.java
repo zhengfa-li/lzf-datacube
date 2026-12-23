@@ -1,30 +1,31 @@
 package com.ndicsh.datax.api.service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
-import com.ndicsh.datax.api.dto.Inputs.SqlInput;
 import com.ndicsh.datax.api.dto.Inputs.TaskInput;
 import com.ndicsh.datax.api.dto.SqlIssue;
+import com.ndicsh.datax.api.dto.WorkflowGraph.Node;
+import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.entity.TaskRun;
+import com.ndicsh.datax.api.mapper.QualityRuleMapper;
 import com.ndicsh.datax.api.mapper.SyncTaskMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-import java.math.BigInteger;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
 import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
+import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 import static com.ndicsh.datax.api.service.CatalogService.checkProject;
 import static com.ndicsh.datax.api.service.CatalogService.get;
@@ -33,9 +34,7 @@ import static com.ndicsh.datax.api.service.CatalogService.text;
 
 /** 同步任务配置、映射序列化和调度参数校验。 */
 @Service
-@RequiredArgsConstructor
 public class TaskService {
-    private static final Pattern WATERMARK = Pattern.compile("-?[0-9]{1,20}");
     private static final Pattern CRON_SEPARATOR = Pattern.compile("\\s+");
     private static final int CRON_FIELDS = 6;
     private final SyncTaskMapper tasks;
@@ -49,6 +48,39 @@ public class TaskService {
     private final BackfillGuard backfills;
     private final VersionStore versions;
     private final ResourceRecords records;
+    private final QualityRuleMapper qualityRules;
+
+    public TaskService(SyncTaskMapper tasks, TaskRunMapper runs, CatalogService catalog, ObjectMapper json,
+                       JobFactory factory, WorkflowStore workflows, SqlMappingService sql,
+                       SchemaCheckService schemaCheck, BackfillGuard backfills, VersionStore versions,
+                       ResourceRecords records, QualityRuleMapper qualityRules) {
+        this.tasks = tasks;
+        this.runs = runs;
+        this.catalog = catalog;
+        this.json = json;
+        this.factory = factory;
+        this.workflows = workflows;
+        this.sql = sql;
+        this.schemaCheck = schemaCheck;
+        this.backfills = backfills;
+        this.versions = versions;
+        this.records = records;
+        this.qualityRules = qualityRules;
+    }
+
+    /** 同一库的不同账号可共用上游，表名保留原始大小写。 */
+    boolean matchesUpstream(SyncTask consumer, SyncTask producer) {
+        if (!consumer.getProjectId().equals(producer.getProjectId())
+                || !consumer.getSourceTables().contains(producer.getTargetTable())) {
+            return false;
+        }
+        if (consumer.getSourceId().equals(producer.getTargetId())) {
+            return true;
+        }
+        long projectId = producer.getProjectId();
+        String source = catalog.source(projectId, consumer.getSourceId()).getEndpointKey();
+        return source != null && source.equals(catalog.source(projectId, producer.getTargetId()).getEndpointKey());
+    }
 
     /** 普通字段映射仍用数组，带提示或分片键时按模式保存。旧对象缺少模式，仍按 SQL 读取。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -88,27 +120,36 @@ public class TaskService {
 
     boolean busy(long id, Long batchId) {
         return backfills.usesTask(id, batchId) || runs.exists(lambdaQuery(TaskRun.class).eq(TaskRun::getTaskId, id)
-                .in(TaskRun::getStatus, "QUEUED", "RUNNING", "RETRY_WAIT"));
+                .and(q -> q.in(TaskRun::getStatus, TargetWriteGuard.OCCUPIED).or().isNotNull(TaskRun::getQualityDeadline)));
     }
 
     @Transactional(rollbackFor = Exception.class)
     public SyncTask store(Long id, TaskInput input) {
         catalog.lockProject(input.projectId());
         SyncTask current = null;
+        String watermark = text(input.watermark());
         int version = 0;
         if (id != null) {
             current = lock(id);
             checkProject(input.projectId(), current.getProjectId());
             version = versions.checkEdit(new VersionStore.Key(input.projectId(), "TASK", id), input.configVersion());
-            require(!busy(id), "运行、重试或补数据中的任务不可修改");
-            checkWatermark(current, input);
+            require(!busy(id), "任务运行、等待重试、质量检测、补数据或结果待核对时不可修改");
+            watermark = checkWatermark(current, input);
             workflows.checkTask(input.projectId(), id, false);
         }
         require(!tasks.exists(lambdaQuery(SyncTask.class).eq(SyncTask::getProjectId, input.projectId())
                 .eq(SyncTask::getName, text(input.name())).ne(id != null, SyncTask::getId, id)), "任务名称已存在");
-        SyncTask task = toTask(id, input);
-        setMapping(task, input);
-        task.setSchemaJson(schemaCheck.capture(decode(task)));
+        SyncTask task = toTask(id, input, watermark);
+        List<Node> references = id == null ? List.of() : workflows.scheduledReferences(input.projectId(), id);
+        setMapping(task, input, task.getEnabled() || !references.isEmpty());
+        for (Node node : references) {
+            if (node.external() != null) {
+                SyncTask consumer = id.equals(node.taskId()) ? task : find(node.taskId());
+                SyncTask producer = id.equals(node.external().taskId()) ? task : find(node.external().taskId());
+                require(matchesUpstream(consumer, producer), "修改会破坏已启用工作流中「" + node.taskName() + "」的外部上游依赖");
+            }
+        }
+        task.setSchemaJson(schemaCheck.capture(task));
         SyncTask saved = decode(save(tasks, task));
         versions.recordTask(current, saved, version);
         return saved;
@@ -122,30 +163,32 @@ public class TaskService {
                 && Objects.equals(current.getWatermarkColumn(), watermarkColumn);
     }
 
-    /** 编辑和回滚共用任务行锁。只有增量范围变化时才强制确认，历史配置不保存选择或位点。 */
-    static void checkWatermark(SyncTask current, TaskInput input) {
+    /** 在任务行锁内确定本次实际位点。旧客户端的普通编辑不得写回表单打开时的位点。 */
+    static String checkWatermark(SyncTask current, TaskInput input) {
         require(input.expectedWatermark() == null || input.expectedWatermark().equals(current.getWatermark()),
                 "增量位点已变化，请关闭并刷新任务后重新编辑");
         if ("FULL".equals(current.getSyncMode()) || "FULL".equals(input.syncMode())) {
-            return;
+            return text(input.watermark());
         }
         boolean sameMode = Objects.equals(current.getSyncMode(), input.syncMode());
-        if (sameMode && sameRange(current, input.sourceId(), input.sourceTable(), input.targetId(),
+        if (input.watermarkAction() == null && sameMode
+                && sameRange(current, input.sourceId(), input.sourceTable(), input.targetId(),
                 input.targetTable(), text(input.watermarkColumn()))) {
-            return;
+            return current.getWatermark();
         }
-        require(input.expectedWatermark() != null, "增量范围已变化，请刷新并核对原增量位点");
+        require(input.expectedWatermark() != null, "请刷新并核对原增量位点");
         if ("KEEP".equals(input.watermarkAction())) {
             require(sameMode, "数字与时间位点不能互用，请重新指定增量起点");
             require(Objects.equals(current.getWatermark(), text(input.watermark())),
                     "保留位点时不能修改起点，请选择重新指定");
-        } else {
-            require("RESET".equals(input.watermarkAction()) && !text(input.watermark()).isEmpty(),
-                    "增量范围已变化，请明确保留原增量位点或重新指定起点");
+            return current.getWatermark();
         }
+        require("RESET".equals(input.watermarkAction()), "增量范围已变化，请明确保留原增量位点或重新指定起点");
+        require(!text(input.watermark()).isEmpty(), "重置位点时请重新指定起点");
+        return text(input.watermark());
     }
 
-    private static SyncTask toTask(Long id, TaskInput input) {
+    private static SyncTask toTask(Long id, TaskInput input, String watermark) {
         SyncTask task = new SyncTask();
         task.setId(id);
         task.setProjectId(input.projectId());
@@ -161,14 +204,11 @@ public class TaskService {
         task.setDelayMinutes(input.delayMinutes() == null ? 0 : input.delayMinutes());
         task.setLookbackMinutes(input.lookbackMinutes() == null ? 0 : input.lookbackMinutes());
         require(task.getDelayMinutes() >= 0 && task.getLookbackMinutes() >= 0, "延迟和回看分钟数不能为负数");
-        String lower = text(input.watermark());
         if ("TIME".equals(task.getSyncMode())) {
-            task.setWatermark(TimeWindow.normalize(lower));
+            task.setWatermark(TimeWindow.normalize(watermark));
         } else {
             require(task.getDelayMinutes() == 0 && task.getLookbackMinutes() == 0, "只有时间增量支持延迟和回看");
-            lower = lower.isEmpty() ? "0" : lower;
-            require(WATERMARK.matcher(lower).matches(), "增量位点必须是 1 至 20 位整数");
-            task.setWatermark(new BigInteger(lower).toString());
+            task.setWatermark(watermark.isEmpty() ? "0" : JobFactory.position(watermark).toString());
         }
         task.setRetryCount(input.retryCount() == null ? 0 : input.retryCount());
         task.setRetryIntervalSeconds(input.retryIntervalSeconds() == null ? 60 : input.retryIntervalSeconds());
@@ -181,28 +221,40 @@ public class TaskService {
         task.setCron(text(input.cron()));
         task.setEnabled(!task.getCron().isEmpty() && Boolean.TRUE.equals(input.enabled()));
         if (!task.getCron().isBlank()) {
-            LocalDateTime next = nextTime(task.getCron(), LocalDateTime.now());
+            LocalDateTime next = nextTime(task.getCron(), LocalDateTime.now(SchedulingSql.ZONE));
             task.setNextRunTime(task.getEnabled() ? next : null);
         }
         return task;
     }
 
-    private void setMapping(SyncTask task, TaskInput input) {
+    private void setMapping(SyncTask task, TaskInput input, boolean scheduled) {
         try {
+            var watch = schemaCheck.watch(task);
             if ("SQL".equals(task.getMappingMode())) {
                 require(task.getSplitPk().isEmpty(), "SQL 映射不支持主键分片");
                 require("FULL".equals(task.getSyncMode()), "SQL 模式使用全量读取，筛选条件请写入 SQL");
-                var inspection = sql.inspect(new SqlInput(task.getProjectId(), task.getSourceId(), input.querySql(),
-                        task.getTargetId(), task.getTargetTable(), task.getWriteMode(), input.mappings()));
+                task.setQuerySql(text(input.querySql()));
+                task.setMappings(input.mappings());
+                var source = catalog.source(task.getProjectId(), task.getSourceId());
+                var target = catalog.source(task.getProjectId(), task.getTargetId());
+                var analysis = sql.analyze(source, target, task, watch);
+                if (scheduled) {
+                    analysis.requireRunnable();
+                    factory.sqlPlan(task, source, target, true, watch, analysis);
+                }
+                var inspection = analysis.inspection();
                 task.setSourceTable(inspection.sourceTables().get(0));
-                task.setMappingJson(json.writeValueAsString(new MappingDefinition("SQL", text(input.querySql()),
-                        inspection.sourceTables(), inspection.forStorage(input.mappings()),
+                task.setSourceTables(inspection.sourceTables());
+                task.setMappings(inspection.forStorage(input.mappings()));
+                task.setMappingJson(json.writeValueAsString(new MappingDefinition("SQL", task.getQuerySql(),
+                        inspection.sourceTables(), task.getMappings(),
                         inspection.issues(), null, null)));
             } else {
                 require(input.mappings() != null && !input.mappings().isEmpty(), "请设置字段映射");
                 MetadataService.quote(task.getSourceTable());
                 task.setMappings(input.mappings());
-                JobFactory.Plan plan = factory.build(task, true);
+                task.setSourceTables(List.of(task.getSourceTable()));
+                JobFactory.Plan plan = factory.build(task, true, watch);
                 List<String> risks = plan == null ? List.of() : plan.mappingRisks();
                 if (!risks.isEmpty() || !task.getSplitPk().isEmpty()) {
                     List<SqlIssue> issues = risks.stream()
@@ -213,9 +265,57 @@ public class TaskService {
                     task.setMappingJson(json.writeValueAsString(input.mappings()));
                 }
             }
-        } catch (JsonProcessingException e) {
+            if (scheduled) {
+                checkStrongRules(task, watch);
+            }
+        } catch (JacksonException e) {
             throw new BusinessException("字段映射格式错误", e);
         }
+    }
+
+    /** 使用实时结构检查映射和强规则，弱规则与提示性风险不阻断调度。 */
+    void requireRunnable(SyncTask task) {
+        var watch = schemaCheck.watch(task);
+        factory.build(task, true, watch);
+        checkStrongRules(task, watch);
+    }
+
+    public void checkManualRun(long id) {
+        require(!busy(id), "任务正在运行、等待重试、质量检测、补数据或结果待核对");
+        requireRunnable(find(id));
+    }
+
+    private void checkStrongRules(SyncTask task, SchemaCheckService.Watch watch) {
+        if (task.getId() == null) {
+            return;
+        }
+        var rules = qualityRules.selectList(lambdaQuery(QualityRule.class).eq(QualityRule::getTaskId, task.getId())
+                .eq(QualityRule::getEnabled, true).eq(QualityRule::getStrongRule, true));
+        for (QualityRule rule : rules) {
+            try {
+                QualityCheck.validateScope(task, rule, watch.target(), watch::source);
+            } catch (BusinessException ex) {
+                throw new BusinessException("质量强规则 #" + rule.getId() + "，" + ex.getMessage(), ex);
+            }
+        }
+    }
+
+    /** 每个任务单独提交，仅更新调度字段，保留原增量位点和表结构基线。 */
+    @Transactional(rollbackFor = Exception.class)
+    void changeSchedule(long projectId, long id, int configVersion, boolean enabled) {
+        catalog.lockProject(projectId);
+        SyncTask current = lock(id);
+        checkProject(projectId, current.getProjectId());
+        int version = versions.checkEdit(new VersionStore.Key(projectId, "TASK", id), configVersion);
+        if (Boolean.valueOf(enabled).equals(current.getEnabled())) {
+            return;
+        }
+        require(!busy(id), "任务正在运行、等待重试、质量检测、补数据或结果待核对");
+        workflows.checkTask(projectId, id, false);
+        LocalDateTime next = enabled ? nextTime(current.getCron(), LocalDateTime.now(SchedulingSql.ZONE)) : null;
+        require(tasks.update(lambdaUpdate(SyncTask.class).eq(SyncTask::getId, id)
+                .set(SyncTask::getEnabled, enabled).set(SyncTask::getNextRunTime, next)) == 1, "更新任务调度失败");
+        versions.recordTask(current, find(id), version);
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -224,7 +324,7 @@ public class TaskService {
         catalog.lockProject(projectId);
         lock(id);
         workflows.checkTask(projectId, id, true);
-        require(!busy(id), "请先停止运行中的任务");
+        require(!busy(id), "请等待运行、重试、质量检测或补数据结束，并核对待确认的执行结果");
         records.remove(projectId, "TASK", id);
         require(tasks.deleteById(id) == 1, "任务已失效，请刷新");
     }
@@ -262,7 +362,7 @@ public class TaskService {
                 task.setWarnings(task.getIssues().stream().map(SqlIssue::message).toList());
             }
             return task;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new BusinessException("任务字段映射损坏", e);
         }
     }

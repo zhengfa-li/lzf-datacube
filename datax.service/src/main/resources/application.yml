@@ -8,5 +8,8 @@ spring:
     deserialization:
       fail-on-unknown-properties: true
 datax:
+  parallelism: ${DATAX_PARALLELISM:2}
+  queue-capacity: ${DATAX_QUEUE_CAPACITY:16}
+  result-dir: ${DATAX_RESULT_DIR:.runtime/run-results}
   home: ${DATAX_HOME:.runtime/datax}
   java: ${DATAX_JAVA:}

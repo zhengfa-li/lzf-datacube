@@ -13,7 +13,6 @@ import com.ndicsh.datax.api.service.CatalogService;
 import com.ndicsh.datax.api.service.MetadataService;
 import com.ndicsh.datax.api.service.SourceImpactService.Impact;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,10 +31,14 @@ import static com.ndicsh.datax.api.dto.Result.ok;
 /** 项目、数据源、分层、数据资产及只读元数据查询接口。 */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class CatalogController {
     private final CatalogService catalog;
     private final MetadataService metadata;
+
+    public CatalogController(CatalogService catalog, MetadataService metadata) {
+        this.catalog = catalog;
+        this.metadata = metadata;
+    }
 
     @GetMapping("/projects")
     public Result<List<Project>> projects() {

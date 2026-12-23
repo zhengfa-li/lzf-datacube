@@ -1,18 +1,20 @@
 package com.ndicsh.datax.api.service;
 
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
+import com.ndicsh.datax.api.dto.PhysicalTable;
 import com.ndicsh.datax.api.dto.SqlIssue;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.math.BigInteger;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -22,8 +24,8 @@ import static com.ndicsh.datax.api.service.MetadataService.quote;
 
 /** DataX 参数只来自已检查的字段和受控选项。支持表同步、SQL 查询和按位点或时间窗口增量。 */
 @Component
-@RequiredArgsConstructor
 public class JobFactory {
+    private static final ResourceBundle DRIVERS = ResourceBundle.getBundle("datax-jdbc", Locale.ROOT);
     private static final Pattern POSITION = Pattern.compile("-?[0-9]{1,20}");
     private static final Pattern INTEGER_TYPE = Pattern.compile("(?i)(tinyint|smallint|mediumint|int|bigint).*");
     private static final Pattern SPLIT_INTEGER = Pattern.compile(
@@ -34,6 +36,15 @@ public class JobFactory {
     private final SecretStore secrets;
     private final SqlMappingService sql;
     private final SchemaCheckService schemas;
+
+    public JobFactory(CatalogService catalog, MetadataService metadata, SecretStore secrets,
+                      SqlMappingService sql, SchemaCheckService schemas) {
+        this.catalog = catalog;
+        this.metadata = metadata;
+        this.secrets = secrets;
+        this.sql = sql;
+        this.schemas = schemas;
+    }
 
     public record Plan(Map<String, Object> job, String lowerBound, String upperBound, List<String> schemaChanges,
                        List<String> mappingRisks) {
@@ -74,8 +85,8 @@ public class JobFactory {
 
     private Plan tablePlan(SyncTask task, Source source, Source target, boolean masked,
                            SchemaCheckService.Watch watch) {
-        require(!sameEndpoint(source, target) || !sameTable(source, task.getSourceTable(), task.getTargetTable()),
-                "源表和目标表不能相同");
+        var destination = PhysicalTable.of(target, task.getTargetTable());
+        require(!destination.equals(PhysicalTable.of(source, task.getSourceTable())), "源表和目标表不能相同");
         List<Column> from = metadata.columns(source, task.getSourceTable());
         watch.inspect(true, source, task.getSourceTable(), from);
         List<Column> to = metadata.columns(target, task.getTargetTable());
@@ -135,10 +146,16 @@ public class JobFactory {
         require(task.getSplitPk().isEmpty(), "SQL 映射不支持主键分片");
         SqlMappingService.Analysis analysis = sql.analyze(source, target, task, watch);
         analysis.requireRunnable();
+        return sqlPlan(task, source, target, masked, watch, analysis);
+    }
+
+    /** 启用调度时复用已检查的 SQL 结果，避免再次查询外部表结构。 */
+    Plan sqlPlan(SyncTask task, Source source, Source target, boolean masked, SchemaCheckService.Watch watch,
+                 SqlMappingService.Analysis analysis) {
         List<String> writes = analysis.inspection().mappings().stream().map(Mapping::target).toList();
         checkReplay(task, analysis.targets(), writes);
         Map<String, Object> reader = credentials(source, masked);
-        reader.put("connection", List.of(Map.of("jdbcUrl", List.of(MetadataService.url(source)),
+        reader.put("connection", List.of(Map.of("jdbcUrl", List.of(JdbcConnections.url(source)),
                 "querySql", List.of(analysis.preparedSql()))));
         Map<String, Object> writer = parameters(target, task.getTargetTable(), writes, false, masked);
         configureWrite(writer, target, task.getWriteMode(), analysis.targets(), writes);
@@ -203,24 +220,6 @@ public class JobFactory {
         }
     }
 
-    static boolean sameEndpoint(Source source, Source target) {
-        if (source.postgres() != target.postgres()) {
-            return false;
-        }
-        if (source.postgres() && (!source.getSchemaName().equals(target.getSchemaName())
-                || !source.getDatabaseName().equals(target.getDatabaseName()))) {
-            return false;
-        }
-        String from = source.getHost().equalsIgnoreCase("localhost") ? "127.0.0.1" : source.getHost();
-        String to = target.getHost().equalsIgnoreCase("localhost") ? "127.0.0.1" : target.getHost();
-        return from.equalsIgnoreCase(to) && source.getPort().equals(target.getPort())
-                && source.getDatabaseName().equalsIgnoreCase(target.getDatabaseName());
-    }
-
-    static boolean sameTable(Source source, String left, String right) {
-        return source.postgres() ? left.equals(right) : left.equalsIgnoreCase(right);
-    }
-
     static String window(String filter, String name, String lower, String upper) {
         return bounds(filter, quote(name), lower, upper);
     }
@@ -236,13 +235,13 @@ public class JobFactory {
         String password = secrets.open(source.getSecret());
         require(!password.isBlank(), "DataX 要求同步账号密码非空，请编辑数据源 " + source.getName());
         parameters.put("password", masked ? "******" : password);
-        parameters.put("driverVersion", source.postgres() ? "42.7.15" : "8.0.33");
+        parameters.put("driverVersion", DRIVERS.getString(source.postgres() ? "postgresql" : "mysql"));
         return parameters;
     }
 
     private Map<String, Object> parameters(Source source, String table, List<String> names,
                                            boolean reader, boolean masked) {
-        String url = MetadataService.url(source);
+        String url = JdbcConnections.url(source);
         Map<String, Object> parameters = credentials(source, masked);
         parameters.put("column", names.stream().map(name -> MetadataService.quote(source, name)).toList());
         parameters.put("connection", List.of(Map.of("jdbcUrl", reader ? List.of(url) : url,

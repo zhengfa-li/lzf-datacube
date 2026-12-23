@@ -1,10 +1,10 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -53,7 +53,7 @@ record QualitySnapshot(Long projectId, Long taskId, Long targetId, String target
                 task.getTargetTable(), task.getSourceId(), windowed(rules) ? Window.of(task) : null, rules, endpoints);
         try {
             return json.writeValueAsString(snapshot);
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("质量规则快照保存失败", ex);
         }
     }
@@ -65,7 +65,7 @@ record QualitySnapshot(Long projectId, Long taskId, Long targetId, String target
                     && snapshot.rules().stream().allMatch(rule -> rule != null && rule.getId() != null
                     && Objects.equals(rule.getTaskId(), taskId)), "质量规则快照不完整或与任务不符");
             return snapshot;
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("质量规则快照损坏，无法确认原检测范围", ex);
         }
     }

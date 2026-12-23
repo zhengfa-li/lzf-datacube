@@ -7,10 +7,10 @@ import com.ndicsh.datax.api.entity.TaskRun;
 import com.ndicsh.datax.api.entity.WorkflowRun;
 import com.ndicsh.datax.api.mapper.AlertMapper;
 import com.ndicsh.datax.api.mapper.FailureMapper;
+import com.ndicsh.datax.api.mapper.HomeMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
 import com.ndicsh.datax.api.service.OperationsService.Problem;
-import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,7 +28,6 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 在同一个只读事务中统计和读取对应页。页码从 1 开始。 */
 @Service
-@RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class HistoryService {
     static final Set<String> LONG_FIELDS = Set.of("log", "retryLog", "qualitySnapshot");
@@ -39,7 +38,17 @@ public class HistoryService {
     private final WorkflowStore store;
     private final TaskRunRecheck rechecks;
 
-    public record Query(long projectId, Integer page, Integer size, String query,
+    public HistoryService(TaskRunMapper tasks, WorkflowRunMapper flows, AlertMapper alerts,
+                          FailureMapper failures, WorkflowStore store, TaskRunRecheck rechecks) {
+        this.tasks = tasks;
+        this.flows = flows;
+        this.alerts = alerts;
+        this.failures = failures;
+        this.store = store;
+        this.rechecks = rechecks;
+    }
+
+    public record Query(Long projectId, Integer page, Integer size, String query,
                         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
         public Query {
             page = page == null ? 1 : page;
@@ -48,7 +57,13 @@ public class HistoryService {
         }
 
         void validate() {
-            require(projectId > 0 && page > 0 && size > 0 && size <= 100, "项目、页码或每页条数无效");
+            require(projectId != null, "请选择项目");
+            validatePage();
+        }
+
+        void validatePage() {
+            require(projectId == null || projectId > 0, "项目编号无效");
+            require(page > 0 && size > 0 && size <= 100, "页码或每页条数无效");
             require(query.length() <= 200, "搜索内容不能超过 200 字");
             require(date == null || date.getYear() >= 1000 && date.getYear() < 9999, "日期超出范围");
         }
@@ -132,8 +147,14 @@ public class HistoryService {
     }
 
     public Page<Alert> alerts(Query params, String kind, Boolean handled) {
-        params.validate();
-        var filter = lambdaQuery(Alert.class).eq(Alert::getProjectId, params.projectId())
+        require(params.projectId() != null, "请选择项目");
+        return homeAlerts(params, kind, handled);
+    }
+
+    public Page<Alert> homeAlerts(Query params, String kind, Boolean handled) {
+        params.validatePage();
+        var filter = lambdaQuery(Alert.class).inSql(Alert::getProjectId, HomeMapper.VALID_PROJECTS)
+                .eq(params.projectId() != null, Alert::getProjectId, params.projectId())
                 .eq(!kind.isBlank(), Alert::getKind, kind).eq(handled != null, Alert::getHandled, handled);
         if (params.date() != null) {
             filter.ge(Alert::getAddedTime, params.date().atStartOfDay())

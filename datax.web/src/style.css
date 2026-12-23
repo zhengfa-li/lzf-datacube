@@ -265,6 +265,7 @@ tbody tr:hover { background: #fafcff; }
 .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; border-radius: 4px; padding: 3px 8px; line-height: 1.45; color: #627088; background: #edf0f5; }
 .SUCCEEDED { color: #0c845d; background: #e4f7ef; }
 .FAILED { color: #c62f3f; background: #ffeded; }
+.UNKNOWN { color: #8a4800; background: #ffe8b5; }
 .QUEUED { color: #b76a12; background: #fff4dd; }
 .blue, .RUNNING { color: var(--blue); background: var(--soft); }
 .badge.tint-2 { color: #6c49b7; background: #f2edff; }

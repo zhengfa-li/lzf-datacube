@@ -1,11 +1,9 @@
 package com.ndicsh.datax.api.service;
 
 import com.ndicsh.datax.api.entity.Source;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -13,17 +11,19 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 批量向导唯一的 DDL 写入口。仅执行后端本次重新生成的 CREATE TABLE，不更改已有表。 */
 @Component
-@RequiredArgsConstructor
 class BatchTableCreator {
     private final SecretStore secrets;
+
+    public BatchTableCreator(SecretStore secrets) {
+        this.secrets = secrets;
+    }
 
     void checkAccount(Source source) {
         require(!secrets.open(source.getSecret()).isBlank(), "数据源 " + source.getName() + " 需要非空同步密码");
     }
 
     void create(Source target, BatchDdl.Layout layout) {
-        String url = MetadataService.url(target) + (target.postgres() ? "&socketTimeout=25" : "&socketTimeout=25000");
-        try (Connection connection = DriverManager.getConnection(url, target.getUsername(), secrets.open(target.getSecret()));
+        try (Connection connection = JdbcConnections.open(target, secrets, 25, "");
              Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(20);
             statement.executeUpdate(layout.ddl());

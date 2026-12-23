@@ -1,14 +1,13 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.QualityResult;
 import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.entity.TaskRun;
 import com.ndicsh.datax.api.mapper.QualityResultMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -22,7 +21,6 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 手动、定时实例只复检原强规则，不触发同步、续跑或位点更新。 */
 @Service
-@RequiredArgsConstructor
 public class TaskRunRecheck {
     private final TaskRunMapper runs;
     private final QualityResultMapper results;
@@ -31,6 +29,18 @@ public class TaskRunRecheck {
     private final WorkflowRecheck rechecks;
     private final ObjectMapper json;
     private final TransactionTemplate transactions;
+
+    public TaskRunRecheck(TaskRunMapper runs, QualityResultMapper results, TaskService tasks,
+                          CatalogService catalog, WorkflowRecheck rechecks, ObjectMapper json,
+                          TransactionTemplate transactions) {
+        this.runs = runs;
+        this.results = results;
+        this.tasks = tasks;
+        this.catalog = catalog;
+        this.rechecks = rechecks;
+        this.json = json;
+        this.transactions = transactions;
+    }
 
     public record Review(boolean passed, List<QualityResult> results) {
     }

@@ -1,12 +1,17 @@
 import type { Run, Task } from './api'
 
-export const qualityLabels = {
+const qualityLabels = {
   PENDING: '强规则检测中', PASSED: '强规则通过', BLOCKED: '强规则未通过', MISSING: '强规则结果缺失',
   RECHECK_FAILED: '强规则复检未通过', RECHECKED: '强规则复检通过', UNAVAILABLE: '规则快照不可用',
 }
 
+export function qualityLabel(run: Pick<Run, 'qualityStatus' | 'qualityPending'>) {
+  if (run.qualityPending && run.qualityStatus !== 'PENDING') return '质量检测中'
+  return run.qualityStatus ? qualityLabels[run.qualityStatus] : ''
+}
+
 export function canRecheck(run: Run) {
-  return run.status === 'SUCCEEDED' && !run.backfillId && (run.triggerType === 'MANUAL' || run.triggerType === 'CRON')
+  return run.status === 'SUCCEEDED' && !run.qualityPending && !run.backfillId && (run.triggerType === 'MANUAL' || run.triggerType === 'CRON')
     && (run.qualityStatus === 'BLOCKED' || run.qualityStatus === 'MISSING' || run.qualityStatus === 'RECHECK_FAILED')
 }
 

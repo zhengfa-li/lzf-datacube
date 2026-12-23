@@ -1,7 +1,6 @@
 package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.entity.QualityResult;
 import com.ndicsh.datax.api.entity.QualityRule;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -48,10 +48,10 @@ class QualityServiceTest {
     private final TransactionTemplate transactions = mock(TransactionTemplate.class);
     private final AlertService alerts = mock(AlertService.class);
     private final TaskService taskService = mock(TaskService.class);
-    private final QualityService service = new QualityService(rules, results, tasks, runs, catalog, metadata,
-            transactions, alerts, taskService, new ObjectMapper());
+    private final QualityService service = new QualityService(rules, results, tasks, runs, catalog,
+            new QualityEvaluator(catalog, metadata, taskService), transactions, alerts, taskService, new JsonMapper());
     private final TaskRunRecheck rechecks = new TaskRunRecheck(runs, results, taskService, catalog,
-            new WorkflowRecheck(taskService, runs, rules, results, service), new ObjectMapper(), transactions);
+            new WorkflowRecheck(taskService, runs, rules, results, service), new JsonMapper(), transactions);
     private final SyncTask task = new SyncTask();
     private final Source source = new Source();
     private final Source target = new Source();
@@ -63,6 +63,7 @@ class QualityServiceTest {
     static void mappings() {
         MybatisConfiguration configuration = new MybatisConfiguration();
         configuration.addMapper(QualityRuleMapper.class);
+        configuration.addMapper(TaskRunMapper.class);
         configuration.addMapper(QualityResultMapper.class);
     }
 
@@ -75,6 +76,8 @@ class QualityServiceTest {
         task.setTargetId(16L);
         task.setTargetTable("orders");
         run.setId(11L);
+        run.setQualityDeadline(LocalDateTime.now(SchedulingSql.ZONE).plusSeconds(60));
+        when(runs.update(any())).thenReturn(1);
         run.setTaskId(8L);
         run.setProjectId(4L);
         run.setStatus("SUCCEEDED");
@@ -99,6 +102,53 @@ class QualityServiceTest {
             TransactionCallback<?> callback = call.getArgument(0);
             return callback.doInTransaction(null);
         });
+    }
+
+    @Test
+    void deletedTaskKeepsReadOnlyQualityHistory() {
+        when(tasks.selectById(8L)).thenReturn(null);
+        when(results.selectList(any())).thenReturn(List.of(new QualityResult()));
+        var overview = service.overview(8L);
+        assertThat(overview.rules()).isEmpty();
+        assertThat(overview.results()).hasSize(1);
+        assertThatThrownBy(() -> service.check(8L, null)).isInstanceOf(BusinessException.class);
+        verifyNoInteractions(metadata);
+    }
+
+    @Test
+    void scheduleOnlyReservesTimeForFrozenRules() {
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
+        run.setQualityDeadline(null);
+        run.setQualitySnapshot(QualitySnapshot.encode(new JsonMapper(), task, List.of(), null));
+        service.schedule(run);
+        assertThat(run.getQualityDeadline()).isNull();
+        run.setQualitySnapshot(service.snapshot(task));
+        service.schedule(run);
+        assertThat(run.getQualityDeadline()).isEqualTo(run.getEndTime().plusSeconds(60));
+    }
+
+    @Test
+    void pendingCheckStaysPendingUntilRecoveryCommitsItsDecision() {
+        failedRun("MANUAL");
+        when(results.selectList(any())).thenReturn(List.of());
+        run.setTargetKey("warehouse");
+        run.setQualityDeadline(run.getEndTime().plusSeconds(60));
+        assertThat(rechecks.detail(11L).getQualityStatus()).isEqualTo("PENDING");
+        assertThatThrownBy(() -> rechecks.recheck(11L)).hasMessageContaining("正在等待");
+        // 若已写入异常告警并清理占用，即使同步刚结束也可直接复检。
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
+        run.setQualityDeadline(null);
+        assertThat(rechecks.detail(11L).getQualityStatus()).isEqualTo("MISSING");
+    }
+
+    @Test
+    void lateResultCannotArchiveOrAlertAfterRelease() {
+        aggregate("0", "0");
+        when(runs.update(any())).thenReturn(0);
+        service.afterSuccess(11L);
+        service.failPending(run, "超时");
+        verify(results, times(0)).insert(any(QualityResult.class));
+        verifyNoInteractions(alerts);
     }
 
     @Test
@@ -584,7 +634,7 @@ class QualityServiceTest {
         source.setName("新名称");
         source.setHost("ORDERS.EXAMPLE");
         target.setDescription("变更说明");
-        target.setLastModifiedTime(LocalDateTime.now());
+        target.setLastModifiedTime(LocalDateTime.now(SchedulingSql.ZONE));
         service.verifyEndpoints(task, run);
         source.setPort(5433);
         assertThatThrownBy(() -> service.verifyEndpoints(task, run)).hasMessageContaining("数据源地址已变化");
@@ -630,7 +680,8 @@ class QualityServiceTest {
         count.setStrongRule(true);
         run.setBusinessDate(LocalDate.of(2026, 12, 1));
         run.setTriggerType(trigger);
-        run.setEndTime(LocalDateTime.now().minusMinutes(2));
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(2));
+        run.setQualityDeadline(null);
         run.setQualitySnapshot(service.snapshot(task));
         var original = QualityCheck.snapshot(task, count, 11L, run.getBusinessDate());
         original.setId(91L);
@@ -639,6 +690,16 @@ class QualityServiceTest {
         when(taskService.find(8L)).thenReturn(task);
         when(taskService.lock(8L)).thenReturn(task);
         return original;
+    }
+
+    @Test
+    void deletedTaskRetainsQualityHistoryWithoutAllowingRecheck() {
+        failedRun("MANUAL");
+        when(taskService.find(8L)).thenThrow(new BusinessException("任务不存在或已删除"));
+        assertThat(rechecks.detail(11L).getQualityStatus()).isEqualTo("BLOCKED");
+        assertThatThrownBy(() -> rechecks.recheck(11L)).hasMessageContaining("已删除");
+        verify(metadata, never()).sqlPreview(any(), anyString());
+        verify(results, never()).insert(any(QualityResult.class));
     }
 
     @Test
@@ -702,10 +763,11 @@ class QualityServiceTest {
         failedRun("MANUAL");
         when(results.selectList(any())).thenReturn(List.of());
         when(rules.selectList(any())).thenReturn(List.of());
-        run.setEndTime(LocalDateTime.now());
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
         assertThat(rechecks.detail(11L).getQualityStatus()).isEqualTo("PENDING");
         assertThatThrownBy(() -> rechecks.recheck(11L)).hasMessageContaining("正在等待");
-        run.setEndTime(LocalDateTime.now().minusSeconds(61));
+        run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusSeconds(61));
+        run.setQualityDeadline(null);
         assertThat(rechecks.detail(11L).getQualityStatus()).isEqualTo("MISSING");
         aggregate("3");
         assertThat(rechecks.recheck(11L).passed()).isTrue();

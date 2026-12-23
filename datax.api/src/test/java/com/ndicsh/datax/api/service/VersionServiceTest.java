@@ -1,6 +1,5 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.TaskInput;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.entity.SyncTask;
@@ -9,6 +8,7 @@ import com.ndicsh.datax.api.service.VersionService.Rollback;
 import com.ndicsh.datax.api.service.VersionStore.Key;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -32,7 +32,7 @@ class VersionServiceTest {
     private final WorkflowStore workflowStore = mock(WorkflowStore.class);
     private final CatalogService catalog = mock(CatalogService.class);
     private final VersionService service = new VersionService(store, tasks, workflows, workflowStore,
-            catalog, new ObjectMapper());
+            catalog, new JsonMapper());
     private final Key key = new Key(1, "TASK", 4);
     private final Rollback input = new Rollback(1, "TASK", 4, 1, 3, null, null, null);
 
@@ -81,11 +81,33 @@ class VersionServiceTest {
         assertThatThrownBy(() -> service.history(new Key(2, "TASK", 4))).hasMessageContaining("不属于");
         assertThatThrownBy(() -> service.rollback(new Rollback(2, "TASK", 4, 1, 3, null, null, null))).hasMessageContaining("不属于");
         assertThatThrownBy(() -> service.rollback(new Rollback(1, "TASK", 4, 3, 3, null, null, null))).hasMessageContaining("早于");
-        verifyNoInteractions(store);
+        verify(store).history(new Key(2, "TASK", 4));
+        verify(store, never()).latest(any());
         when(store.latest(key)).thenReturn(4);
         assertThatThrownBy(() -> service.rollback(input)).hasMessageContaining("已更新");
         verify(store, never()).read(key, 1);
         verify(tasks, never()).store(anyLong(), any());
+    }
+
+    @Test
+    void deletedDefinitionsRetainReadOnlyProjectScopedHistory() {
+        var flow = new Key(1, "WORKFLOW", 4);
+        var summary = new VersionStore.Summary(1, null, null);
+        when(store.history(key)).thenReturn(List.of(summary));
+        when(store.history(flow)).thenReturn(List.of(summary));
+        when(store.read(key, 1)).thenReturn(VersionSnapshot.Task.from(task("已删除任务")));
+        when(store.read(flow, 1)).thenReturn(new VersionSnapshot.Flow("已删除工作流", "", List.of(), List.of(), "", false));
+        for (var resource : List.of(key, flow)) {
+            assertThat(service.history(resource)).containsExactly(summary);
+            assertThat(service.diff(resource, 1, 1)).isNotEmpty().noneMatch(VersionService.Field::changed);
+        }
+        verifyNoInteractions(tasks, workflows);
+        when(tasks.lock(4)).thenThrow(new BusinessException("任务已删除"));
+        when(workflowStore.lock(4)).thenThrow(new BusinessException("工作流已删除"));
+        assertThatThrownBy(() -> service.rollback(input)).hasMessageContaining("任务已删除");
+        assertThatThrownBy(() -> service.rollback(new Rollback(1, "WORKFLOW", 4, 1, 2, null, null, null)))
+                .hasMessageContaining("工作流已删除");
+        verify(store, never()).latest(any());
     }
 
     @Test

@@ -1,6 +1,6 @@
 package com.ndicsh.datax.api.dto;
 
-/** 映射校验的严重程度与说明。仅阻断项禁止派发，三类均允许保存。 */
+/** 映射校验的严重程度与说明。阻断项禁止运行和启用调度，未参与定时调度的任务可先保存。 */
 public record SqlIssue(Level level, String message) {
     public enum Level {
         BLOCKING, RISK, INFO

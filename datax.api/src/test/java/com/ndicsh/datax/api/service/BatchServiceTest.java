@@ -1,6 +1,5 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.TaskInput;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
@@ -11,6 +10,7 @@ import com.ndicsh.datax.api.service.MetadataService.Column;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.SQLException;
 import java.util.List;
@@ -31,7 +31,7 @@ class BatchServiceTest {
     private final MetadataService metadata = mock(MetadataService.class);
     private final TaskService tasks = mock(TaskService.class);
     private final BatchTableCreator creator = mock(BatchTableCreator.class);
-    private final ObjectMapper json = new ObjectMapper();
+    private final JsonMapper json = new JsonMapper();
     private final BatchService service = new BatchService(catalog, metadata, tasks, creator,
             json, mock(SchemaCheckService.class), mock(SyncTaskMapper.class));
     private final Source source = new Source();
@@ -85,6 +85,17 @@ class BatchServiceTest {
         assertThat(done.items()).allMatch(r -> r.success() && r.taskId() == 88L);
         verify(creator).create(eq(target), any());
         assertThatThrownBy(() -> service.confirm(request)).hasMessageContaining("预览");
+    }
+
+    @Test
+    void comparesBatchTargetsUsingTheSameRulesAsExecution() {
+        var lower = new Item("orders", "ods_shops", "订单");
+        var upper = new Item("shops", "ODS_SHOPS", "门店");
+        assertThat(service.preview(input(null, lower, upper)).items()).allMatch(row -> row.success());
+        target.setDbType("MYSQL");
+        var second = service.preview(input(null, lower, upper)).items().get(1);
+        assertThat(second.success()).isFalse();
+        assertThat(second.message()).contains("目标表重复");
     }
 
     @Test

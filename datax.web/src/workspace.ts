@@ -3,9 +3,9 @@ import type { Asset, Health, Layer, Project, Run, RunSummary, Source, Task } fro
 import type { Graph } from './workflowGraph'
 
 export const labels = {
-  overview: '项目概览', projects: '项目管理', sources: '数据源', assets: '数据目录',
+  home: '首页', overview: '项目概览', projects: '项目管理', sources: '数据源', assets: '数据目录',
   layers: '数据分层', tasks: '同步任务', workflows: '工作流', runs: '运行记录',
-  operations: '运维中心', lineage: '表级血缘',
+  operations: '运维中心', lineage: '数据血缘',
 }
 export type Page = keyof typeof labels
 export type Panel =
@@ -13,13 +13,16 @@ export type Panel =
   | { kind: 'sources', item?: Source }
   | { kind: 'layers', item?: Layer }
   | { kind: 'assets', item?: Asset, sourceId?: number, tableName?: string, layerId?: number }
-  | { kind: 'tasks', item?: Task, asset?: Asset, asTarget?: boolean }
+  | { kind: 'tasks', item?: Task, copy?: Task, asset?: Asset, asTarget?: boolean }
   | { kind: 'batch', sourceId?: number }
   | { kind: 'schema-check', task: Task }
   | { kind: 'schema', source: Source, table?: string }
   | { kind: 'job', task: Task }
   | { kind: 'log', id: number }
+  | { kind: 'missed', objectType: 'TASK' | 'WORKFLOW', objectId: number, from: string, to: string }
   | { kind: 'confirm', title: string, message: string, label: string, danger?: boolean, workflow?: Graph, action: () => Promise<void> }
+
+export type ProjectTarget = Extract<Panel, { kind: 'log' | 'missed' }> | { kind: 'workflow-run', id: number }
 
 export interface Workspace {
   projectId: number
@@ -29,13 +32,12 @@ export interface Workspace {
   assets: Asset[]
   tasks: Task[]
   layers: Layer[]
-  runs: Run[]
   latestRuns: RunSummary[]
   latestRunsReady: boolean
   setWorkflowDirty: (dirty: boolean) => void
   health?: Health
   refresh: () => void
-  selectProject: (id: number) => void
+  selectProject: (id: number, target?: ProjectTarget) => void
   navigate: (page: Page, filter?: number) => void
   show: (item: Panel | null) => void
   notify: (message: string, error?: boolean) => void
@@ -53,7 +55,7 @@ export function findName(list: Project[], id: number) {
 export const date = (value?: string) => value ? value.replace('T', ' ').slice(0, 19) : '—'
 export const count = (value: number) => (value ?? 0).toLocaleString('zh-CN')
 export const estimatedWrites = (run: Run) => run.status === 'SUCCEEDED' ? count(run.writeCount)
-  : run.status === 'FAILED' || run.status === 'CANCELLED' ? '未知' : '—'
+  : run.status === 'FAILED' || run.status === 'CANCELLED' || run.status === 'UNKNOWN' ? '未知' : '—'
 export function matches(query: string, ...values: (string | null | undefined)[]) {
   return values.some(v => (v || '').toLowerCase().includes(query.trim().toLowerCase()))
 }

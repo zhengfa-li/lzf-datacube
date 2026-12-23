@@ -10,5 +10,11 @@ export default defineConfig(({ mode }) => {
     strictPort: true,
     proxy: { '/api': { target, changeOrigin: true } },
   }
-  return { plugins: [react()], server, preview: server }
+  return {
+    plugins: [react()],
+    // Vite 8 提高了默认浏览器版本，保留原有的 Vite 6 构建目标。
+    build: { target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'] },
+    server,
+    preview: server,
+  }
 })

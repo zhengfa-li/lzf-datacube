@@ -8,8 +8,8 @@ import com.ndicsh.datax.api.entity.Workflow;
 import com.ndicsh.datax.api.mapper.BackfillMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.service.RunService.Dispatch;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,15 +25,13 @@ import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 单批次按业务日串行，各日仍按工作流原拓扑并行。游标和当日实例在同一事务内提交。 */
-@Slf4j
 @Service
-@RequiredArgsConstructor
 public class BackfillService {
+    private static final Logger log = LoggerFactory.getLogger(BackfillService.class);
     private static final Set<String> RUNNING = Set.of("QUEUED", "RUNNING", "CANCELLING", "RETRY_WAIT");
     private final BackfillMapper batches;
     private final TaskService tasks;
     private final RunService runs;
-    private final JobFactory jobs;
     private final WorkflowService flows;
     private final WorkflowStore store;
     private final CatalogService catalog;
@@ -41,6 +39,22 @@ public class BackfillService {
     private final QualityService quality;
     private final WorkflowRecheck rechecks;
     private final TaskRunMapper taskRuns;
+
+    public BackfillService(BackfillMapper batches, TaskService tasks, RunService runs,
+                           WorkflowService flows, WorkflowStore store, CatalogService catalog,
+                           TransactionTemplate transactions, QualityService quality, WorkflowRecheck rechecks,
+                           TaskRunMapper taskRuns) {
+        this.batches = batches;
+        this.tasks = tasks;
+        this.runs = runs;
+        this.flows = flows;
+        this.store = store;
+        this.catalog = catalog;
+        this.transactions = transactions;
+        this.quality = quality;
+        this.rechecks = rechecks;
+        this.taskRuns = taskRuns;
+    }
 
     public List<Backfill> list(long project, Long task, Long workflow) {
         List<Backfill> rows = batches.selectList(lambdaQuery(Backfill.class).eq(Backfill::getProjectId, project)
@@ -174,6 +188,7 @@ public class BackfillService {
         if (workflow) {
             Workflow flow = store.expand(store.lock(id));
             require(!store.busy(id), "工作流正在运行");
+            flows.checkDependencies(flow.getNodes());
             batch.setWorkflowId(id);
             batch.setName(flow.getName());
             ids = flow.getNodes().stream().map(Node::taskId).filter(Objects::nonNull).distinct().sorted().toList();
@@ -190,10 +205,10 @@ public class BackfillService {
             require("update".equals(task.getWriteMode()) && ("TIME".equals(task.getSyncMode())
                     || ("SQL".equals(task.getMappingMode()) && SchedulingSql.usesDate(task.getQuerySql()))),
                     task.getName() + " 需要使用按主键更新，且配置时间增量或含业务日期变量的 SQL");
-            // 在第一天写入之前，检查全部节点的映射、日期参数和目标主键。
+            // 首日写入前，按补数据窗口检查全部节点的映射、目标主键和强规则。
             task.setBusinessDate(start);
             task.setBackfill(true);
-            jobs.build(task, true);
+            tasks.requireRunnable(task);
             if (!workflow) {
                 batch.setName(task.getName());
             }
@@ -265,37 +280,49 @@ public class BackfillService {
         }
         boolean workflow = batch.getWorkflowId() != null;
         Long current = batch.getCurrentRunId();
-        if (current != null) {
-            TaskRun task = workflow ? null : runs.find(current);
-            String status = workflow ? flows.instance(current).getStatus() : task.getStatus();
-            if ("CANCELLING".equals(batch.getStatus())) {
-                if (RUNNING.contains(status)) {
-                    return new Step(null, workflow ? null : current, workflow ? current : null);
-                }
-                update(batch, "CANCELLED", "已停止补数据");
-                return null;
+        return current == null ? startDay(batch, workflow) : finishDay(batch, workflow, current);
+    }
+
+    private Step finishDay(Backfill batch, boolean workflow, long current) {
+        TaskRun task = workflow ? null : runs.find(current);
+        String status = workflow ? flows.instance(current).getStatus() : task.getStatus();
+        if ("UNKNOWN".equals(status)) {
+            String message = "请在运行记录核对实例 #" + current + " 是否已停止";
+            if (!message.equals(batch.getMessage())) {
+                update(batch, batch.getStatus(), message);
             }
-            if (RUNNING.contains(status)) {
-                return null;
-            }
-            if (!"SUCCEEDED".equals(status)) {
-                update(batch, "CANCELLED".equals(status) ? "CANCELLED" : "FAILED",
-                        batch.getCurrentDate() + " 未成功，已停止后续日期，请查看实例 " + current);
-                return null;
-            }
-            if (task != null && !qualityPassed(batch, task)) {
-                return null;
-            }
-            batch.setCompletedDays(batch.getCompletedDays() + 1);
-            if (batch.getCurrentDate().equals(batch.getEndDate())) {
-                update(batch, "SUCCEEDED", "全部业务日已完成");
-                return null;
-            }
-            batch.setCurrentDate(batch.getCurrentDate().plusDays(1));
-            batch.setCurrentRunId(null);
-            update(batch, "QUEUED", "等待下一业务日");
             return null;
         }
+        if ("CANCELLING".equals(batch.getStatus())) {
+            if (RUNNING.contains(status)) {
+                return new Step(null, workflow ? null : current, workflow ? current : null);
+            }
+            update(batch, "CANCELLED", "已停止补数据");
+            return null;
+        }
+        if (RUNNING.contains(status)) {
+            return null;
+        }
+        if (!"SUCCEEDED".equals(status)) {
+            update(batch, "CANCELLED".equals(status) ? "CANCELLED" : "FAILED",
+                    batch.getCurrentDate() + " 未成功，已停止后续日期，请查看实例 " + current);
+            return null;
+        }
+        if (task != null && !qualityPassed(batch, task)) {
+            return null;
+        }
+        batch.setCompletedDays(batch.getCompletedDays() + 1);
+        if (batch.getCurrentDate().equals(batch.getEndDate())) {
+            update(batch, "SUCCEEDED", "全部业务日已完成");
+            return null;
+        }
+        batch.setCurrentDate(batch.getCurrentDate().plusDays(1));
+        batch.setCurrentRunId(null);
+        update(batch, "QUEUED", "等待下一业务日");
+        return null;
+    }
+
+    private Step startDay(Backfill batch, boolean workflow) {
         Dispatch dispatch = null;
         try {
             if (workflow) {
@@ -303,6 +330,9 @@ public class BackfillService {
                         batch.getCurrentDate(), batch.getId()).getId());
             } else {
                 dispatch = runs.reserve(batch.getTaskId(), false, false, batch.getCurrentDate(), batch.getId());
+                if (dispatch == null) {
+                    return null;
+                }
                 batch.setCurrentRunId(dispatch.run().getId());
             }
         } catch (BusinessException ex) {

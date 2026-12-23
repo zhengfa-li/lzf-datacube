@@ -11,6 +11,10 @@ import { Add, Empty, ErrorBox, Field, Grid, Loading, SearchBox } from './ui'
 import { FlowStatus, WorkflowCanvas } from './workflowCanvas'
 import { WorkflowPreflight } from './WorkflowPreflight'
 import { BackfillButton, RunInfo } from './Schedule'
+import { CronFields } from './CronFields'
+import { waitUntil } from './taskSchedule'
+import { duration } from './operationsModel'
+import { qualityLabel } from './qualityRules'
 import { VersionButton } from './Versions'
 import { HistoryDate, HistoryPager, useHistory } from './History'
 import type { HistoryPage } from './historyModel'
@@ -25,7 +29,7 @@ const HISTORY_LIMIT = 40
 type Screen =
   | { page: 'list' }
   | { page: 'edit', flow?: Workflow }
-  | { page: 'history', id: number, name: string, runId?: number, flow: Workflow }
+  | { page: 'history', id: number, name: string, runId?: number, flow?: Workflow }
 
 function active(run?: Pick<WorkflowRun, 'status'>) {
   return run?.status === 'RUNNING' || run?.status === 'CANCELLING'
@@ -110,7 +114,7 @@ function ExternalRules({ graph, warnings, update }: {
 }
 
 function WorkflowEditor({ flow, back, saved }: { flow?: Workflow, back: () => void, saved: () => void }) {
-  const { projectId, tasks, notify, show, setWorkflowDirty } = useWorkspace()
+  const { projectId, tasks, sources, notify, show, setWorkflowDirty } = useWorkspace()
   const [name, setName] = useState(flow?.name ?? '')
   const [description, setDescription] = useState(flow?.description ?? '')
   const [cron, setCron] = useState(flow?.cron ?? '')
@@ -124,12 +128,14 @@ function WorkflowEditor({ flow, back, saved }: { flow?: Workflow, back: () => vo
   const [index, setIndex] = useState(0)
   const graph = stack[index] ?? initial
   const [focus, setFocus] = useState('')
+  const selectedTask = graph.nodes.find(node => node.id === focus)?.taskId
+  const selected = tasks.find(task => task.id === selectedTask)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const dirty = graph !== initial || name !== (flow?.name ?? '') || description !== (flow?.description ?? '') ||
     cron !== (flow?.cron ?? '') || enabled !== (flow?.enabled ?? false)
   const issue = graphIssue(graph)
-  const warnings = dependencyWarnings(graph, tasks, taskSources)
+  const warnings = dependencyWarnings(graph, tasks, taskSources, sources)
   const warningCount = issue ? 0 : warnings.length
   useEffect(() => {
     if (!dirty) return
@@ -206,12 +212,7 @@ function WorkflowEditor({ flow, back, saved }: { flow?: Workflow, back: () => vo
     <section className="card wf-info">
       <Field title="工作流名称" required><input maxLength={80} placeholder="输入工作流名称" value={name} onChange={e => setName(e.target.value)} /></Field>
       <Field title="说明"><input maxLength={500} value={description} placeholder="选填" onChange={e => setDescription(e.target.value)} /></Field>
-      <Field title="Cron 表达式" hint="秒 分 时 日 月 星期，留空仅手动运行">
-        <input value={cron} maxLength={100} placeholder="例如 0 0 2 * * *" onChange={e => {
-          setCron(e.target.value)
-          if (!e.target.value.trim()) enable(false)
-        }} /></Field>
-      <label className="check"><input type="checkbox" disabled={!cron.trim()} checked={enabled} onChange={e => enable(e.target.checked)} />启用调度</label>
+      <CronFields cron={cron} setCron={setCron} enabled={enabled} enable={enable} />
     </section>
     <ErrorBox message={error} />
     <section className="card wf-board">
@@ -229,7 +230,17 @@ function WorkflowEditor({ flow, back, saved }: { flow?: Workflow, back: () => vo
             <ArrowRight size={15} />顺序串联</button>
           <button disabled={graph.nodes.length < 3} onClick={() => update(arrange(graph))}><LayoutGrid size={14} />自动布局</button>
         </div>
-        <WorkflowCanvas graph={graph} change={update} dropTask={add} selected={focus} />
+        <WorkflowCanvas graph={graph} change={update} dropTask={add} selected={focus} inspect={node => setFocus(node.id)} />
+        {selected && <div className="wf-runtime wf-definition">
+          <strong>{selected.name} · V{selected.configVersion}</strong>
+          <span>{taskSources(selected).join('、')} → {selected.targetTable}</span>
+          <span>{selected.mappingMode === 'SQL' ? 'SQL 映射' : '字段映射'} ·
+            {selected.syncMode === 'FULL' ? ' 全量' : selected.syncMode === 'TIME' ? ' 时间增量' : ' 数字增量'} ·
+            {selected.writeMode === 'insert' ? ' 追加写入' : ' 插入或更新'}</span>
+          <span>超时 {selected.timeoutSeconds} 秒 · {selected.retryCount ? '最多重试 ' + selected.retryCount + ' 次' : '不自动重试'}</span>
+          {selected.enabled && <span>独立调度已启用 · {selected.cron}</span>}
+          <button className="link" onClick={() => show({ kind: 'tasks', item: selected })}>查看任务配置</button>
+        </div>}
         <div className="wf-help">
           {issue ? <><GitBranch size={15} />{issue}</> : <><Check size={15} className="ok" />画布连接有效</>}
           {warningCount > 0 && <span className="wf-count">依赖检查有 {warningCount} 项提示，保存时请确认</span>}
@@ -242,28 +253,47 @@ function WorkflowEditor({ flow, back, saved }: { flow?: Workflow, back: () => vo
 }
 
 function NodeLog({ node, live }: { node: FlowNode, live: boolean }) {
+  const { show } = useWorkspace()
   const log = useQuery<Run>(node.runId ? '/runs/' + node.runId : '', 0, live ? 3000 : undefined)
+  const run = log.data
+  // 弱规则检测可能晚于工作流结束，此时只刷新仍在检测的节点。
+  useEffect(() => {
+    if (live || !run?.qualityPending || log.busy) return
+    const timer = window.setTimeout(log.reload, 3000)
+    return () => window.clearTimeout(timer)
+  }, [live, run?.qualityPending, log.busy, log.reload])
+  const started = run?.startTime && Date.parse(run.startTime + '+08:00')
+  const ended = run?.endTime ? Date.parse(run.endTime + '+08:00') : Date.now()
   return <div className="wf-log">
     <ErrorBox message={log.error} retry={log.reload} />
     {log.loading ? <Loading /> : log.data ? <>
       <div className="wf-metrics"><strong>同步实例 #{log.data.id}</strong>
         <span>读取 {count(log.data.readCount)}</span><span>估算写入 {estimatedWrites(log.data)}</span><span>错误 {count(log.data.errorCount)}</span>
+        {qualityLabel(log.data) && <span>{qualityLabel(log.data)}</span>}
+        <button className="link" onClick={() => show({ kind: 'log', id: log.data!.id })}>查看实例</button>
+      </div>
+      <div className="wf-metrics">
+        <span>开始 {date(log.data.startTime)}</span><span>结束 {date(log.data.endTime)}</span>
+        {started && ended >= started && <span>耗时 {duration((ended - started) / 1000)}</span>}
       </div>
       <RunInfo run={log.data} />
+      {log.data.status === 'UNKNOWN' && <button className="link danger"
+        onClick={() => show({ kind: 'log', id: log.data!.id })}>核对执行结果</button>}
       {log.data.message && <p>{log.data.message}</p>}
       <pre>{log.data.log || '暂无运行日志'}</pre>
     </> : !node.runId && <p>{node.message || '此节点尚无同步实例。'}</p>}
   </div>
 }
 
-function Instance({ run, reload, resumed, blocked }: {
-  run: WorkflowRun, reload: () => void, resumed: (id: number) => void, blocked: boolean
+function Instance({ run, reload, resumed, blocked, archived }: {
+  run: WorkflowRun, reload: () => void, resumed: (id: number) => void, blocked: boolean, archived: boolean
 }) {
   const { tasks, show, notify } = useWorkspace()
   const [id, setId] = useState('')
   const names = new Map(tasks.map(t => [t.id, t.name]))
   const nodes = run.nodes.filter(n => n.type === 'TASK')
-  const selected = run.nodes.find(n => n.id === id) || nodes.find(n => n.status === 'FAILED') ||
+  const selected = run.nodes.find(n => n.id === id) || nodes.find(n => n.status === 'UNKNOWN') ||
+    nodes.find(n => n.status === 'FAILED') ||
     nodes.find(n => n.status === 'RETRY_WAIT') || nodes.find(n => n.externalDeadline) ||
     nodes.find(n => n.status === 'RUNNING') || nodes[0]
   const success = nodes.filter(n => n.status === 'SUCCEEDED').length
@@ -304,9 +334,9 @@ function Instance({ run, reload, resumed, blocked }: {
       <small>{run.resumeOfId ? (run.triggerType === 'RECHECK' ? '复检续跑自 #' : '续跑自 #') + run.resumeOfId : run.triggerType === 'BACKFILL' ? '补数据 #' + run.backfillId : run.triggerType === 'CRON' ? '定时' : '手动'}
         {' · '}{success} / {nodes.length} 个任务成功</small>
       <span className="spacer" />
-      {run.status === 'FAILED' && <button className="primary" disabled={blocked} onClick={resume}>
+      {!archived && run.status === 'FAILED' && <button className="primary" disabled={blocked} onClick={resume}>
         <Play size={14} />{resumeLabel}</button>}
-      {active(run) && (!run.backfillId || run.resumeOfId) && <button className="danger" disabled={run.status === 'CANCELLING'} onClick={cancel}><CircleStop size={15} />取消运行</button>}
+      {!archived && active(run) && (!run.backfillId || run.resumeOfId) && <button className="danger" disabled={run.status === 'CANCELLING'} onClick={cancel}><CircleStop size={15} />取消运行</button>}
     </div>
     <div className="wf-runtime">
       {run.configVersion ? <VersionButton snapshot={run.configVersion}
@@ -326,6 +356,13 @@ function Instance({ run, reload, resumed, blocked }: {
         {selected?.status && <FlowStatus status={selected.status} />}
         {selected?.external && <small>外部上游 #{selected.external.taskId} · {externalText(selected.external,
           run.triggerType === 'MANUAL' || run.triggerType === 'CRON')}</small>}
+        {selected?.externalDeadline && <small>{waitUntil(selected.externalDeadline)}</small>}
+        {selected && run.edges.filter(edge => edge.target === selected.id).map(edge => {
+          const parent = run.nodes.find(node => node.id === edge.source)
+          return parent && <button className="link" key={edge.source} onClick={() => setId(parent.id)}>
+            上游 · {nodeTitle(parent, names)} {parent.status && <FlowStatus status={parent.status} />}
+          </button>
+        })}
         {selected?.runId && selected?.message && <small>{selected.message}</small>}
       </div>
       {selected && <NodeLog node={selected} live={active(run)} />}
@@ -362,7 +399,8 @@ function FlowHistory({ screen, version, back }: { screen: Extract<Screen, { page
     <div className="page-title"><div className="wf-title">
       <button className="icon" aria-label="返回工作流列表" onClick={back}><ArrowLeft size={19} /></button>
       <h1>{screen.name} · 运行历史</h1></div>
-      <BackfillButton flow={screen.flow} locked={records.data?.active} inspect={inspect} /></div>
+      {screen.flow ? <BackfillButton flow={screen.flow} locked={records.data?.active} inspect={inspect} />
+        : <span className="badge">工作流已归档 · 只读</span>}</div>
     <ErrorBox message={records.error} retry={records.reload} />
     <section className="card wf-board wf-history">
       <div className="wf-palette">
@@ -382,6 +420,7 @@ function FlowHistory({ screen, version, back }: { screen: Extract<Screen, { page
         <ErrorBox message={detail.error} retry={detail.reload} />
         {!run && (detail.loading || records.loading) ? <Loading /> : run ?
           <Instance key={run.id} run={run} reload={() => { detail.reload(); records.reload() }}
+            archived={!screen.flow}
             blocked={!records.data || records.data.active || records.data.resumed.includes(run.id)}
             resumed={next => { inspect(next); records.reload() }} /> :
           !detail.error && <Empty>暂无运行记录</Empty>}
@@ -406,9 +445,9 @@ export function Workflows({ version, initialRunId }: { version: number, initialR
   useEffect(() => {
     if (!jump || !flows.data || (!linked.data && !linked.error)) return
     const flow = flows.data.find(f => f.id === linked.data?.workflowId)
-    if (flow && linked.data?.projectId === projectId) {
-      open({ page: 'history', id: flow.id, name: flow.name, runId: jump, flow })
-    } else notify(linked.error || '对应工作流已删除或不属于当前项目', true)
+    if (linked.data?.projectId === projectId) {
+      open({ page: 'history', id: linked.data.workflowId, name: flow?.name ?? linked.data.workflowName, runId: jump, flow })
+    } else notify(linked.error || '对应工作流不属于当前项目', true)
     setJump(undefined)
   }, [jump, flows.data, linked.data, linked.error, projectId, notify])
   const back = () => initialRunId ? navigate('workflows') : open({ page: 'list' })

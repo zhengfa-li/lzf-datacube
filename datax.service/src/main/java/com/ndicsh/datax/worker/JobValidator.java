@@ -1,8 +1,8 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigInteger;
 import java.time.LocalDateTime;
@@ -11,14 +11,16 @@ import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.ResourceBundle;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 只接受标准表同步和只读查询同步配置。禁用自定义插件、脚本及任意 JDBC 参数。 */
 final class JobValidator {
-    static final String MYSQL_DRIVER_VERSION = "8.0.33";
-    static final String POSTGRES_DRIVER_VERSION = "42.7.15";
+    private static final ResourceBundle DRIVERS = ResourceBundle.getBundle("datax-jdbc", Locale.ROOT);
+    static final String MYSQL_DRIVER_VERSION = DRIVERS.getString("mysql");
+    static final String POSTGRES_DRIVER_VERSION = DRIVERS.getString("postgresql");
     private static final int MAX_PORT = 65_535;
     private static final String MYSQL_NAME = "`[a-zA-Z0-9_]{1,64}`";
     private static final Pattern MYSQL_IDENTIFIER = Pattern.compile(MYSQL_NAME);
@@ -68,11 +70,11 @@ final class JobValidator {
         int readers = checkReader(pair.path("reader"), channel.asInt());
         int writers = checkWriter(pair.path("writer"));
         require(readers == -1 || readers == writers);
-        return pair.at("/writer/name").asText();
+        return pair.at("/writer/name").stringValue();
     }
 
     private static int checkReader(JsonNode plugin, int channels) {
-        String name = plugin.path("name").asText();
+        String name = plugin.path("name").stringValue("");
         boolean postgres = "postgresqlreader".equals(name);
         require(postgres || "mysqlreader".equals(name));
         JsonNode params = plugin.path("parameter");
@@ -81,19 +83,19 @@ final class JobValidator {
             checkCredentials(plugin, postgres);
             checkKeys(params, "username", "password", "driverVersion", "connection");
             checkKeys(connection, "jdbcUrl", "querySql");
-            checkUrl(one(connection.path("jdbcUrl")).asText(), postgres);
+            checkUrl(one(connection.path("jdbcUrl")).stringValue(""), postgres);
             JsonNode sql = one(connection.path("querySql"));
-            require(sql.isTextual());
-            return SqlSelect.columnCount(sql.asText(), postgres);
+            require(sql.isString());
+            return SqlSelect.columnCount(sql.stringValue(), postgres);
         }
         checkKeys(params, "username", "password", "column", "driverVersion", "connection", "where", "splitPk");
         if (params.has("splitPk")) {
             JsonNode split = params.path("splitPk");
-            require(channels >= 2 && channels <= 8 && split.isTextual()
-                    && (postgres ? PG_SPLIT_KEY : MYSQL_SPLIT_KEY).matcher(split.asText()).matches());
+            require(channels >= 2 && channels <= 8 && split.isString()
+                    && (postgres ? PG_SPLIT_KEY : MYSQL_SPLIT_KEY).matcher(split.stringValue()).matches());
         }
-        require(!params.has("where") || params.path("where").isTextual());
-        checkWhere(params.path("where").asText(""), postgres);
+        require(!params.has("where") || params.path("where").isString());
+        checkWhere(params.path("where").stringValue(""), postgres);
         return checkConnection(plugin, true, postgres);
     }
 
@@ -126,11 +128,11 @@ final class JobValidator {
     }
 
     private static int checkWriter(JsonNode plugin) {
-        String name = plugin.path("name").asText();
+        String name = plugin.path("name").stringValue("");
         boolean postgres = "postgresqlwriter".equals(name);
         require(postgres || "mysqlwriter".equals(name));
         JsonNode params = plugin.path("parameter");
-        String mode = params.path("writeMode").asText();
+        String mode = params.path("writeMode").stringValue("");
         if (postgres && "upsert".equals(mode)) {
             checkKeys(params, "username", "password", "column", "driverVersion", "connection",
                     "writeMode", "uniqueIndexColumn");
@@ -141,14 +143,14 @@ final class JobValidator {
         int count = checkConnection(plugin, false, postgres);
         Set<String> mapped = new HashSet<>(count);
         for (JsonNode column : params.path("column")) {
-            String field = column.asText();
+            String field = column.stringValue();
             require(mapped.add(postgres ? field : field.toLowerCase(Locale.ROOT)));
         }
         if ("upsert".equals(mode)) {
             // PostgreSQL 原生 ON CONFLICT 只允许使用已映射的非重复目标列。
             JsonNode keys = params.path("uniqueIndexColumn");
             require(keys.isArray() && !keys.isEmpty() && keys.size() < count);
-            keys.forEach(key -> require(mapped.remove(key.asText())));
+            keys.forEach(key -> require(mapped.remove(key.stringValue(""))));
         }
         return count;
     }
@@ -156,10 +158,10 @@ final class JobValidator {
     private static void checkCredentials(JsonNode plugin, boolean postgres) {
         checkKeys(plugin, "name", "parameter");
         JsonNode params = plugin.path("parameter");
-        require(params.path("username").isTextual() && !params.path("username").asText().isBlank());
-        require(params.path("password").isTextual() && !params.path("password").asText().isBlank());
+        require(!params.path("username").stringValue("").isBlank());
+        require(!params.path("password").stringValue("").isBlank());
         String driver = postgres ? POSTGRES_DRIVER_VERSION : MYSQL_DRIVER_VERSION;
-        require(driver.equals(params.path("driverVersion").asText()));
+        require(driver.equals(params.path("driverVersion").stringValue("")));
     }
 
     private static int checkConnection(JsonNode plugin, boolean reader, boolean postgres) {
@@ -168,12 +170,12 @@ final class JobValidator {
         Pattern identifier = postgres ? PG_IDENTIFIER : MYSQL_IDENTIFIER;
         JsonNode columns = params.path("column");
         require(columns.isArray() && !columns.isEmpty());
-        columns.forEach(item -> require(identifier.matcher(item.asText()).matches()));
+        columns.forEach(item -> require(identifier.matcher(item.stringValue("")).matches()));
         JsonNode connection = one(params.path("connection"));
         checkKeys(connection, "jdbcUrl", "table");
-        require(identifier.matcher(one(connection.path("table")).asText()).matches());
+        require(identifier.matcher(one(connection.path("table")).stringValue("")).matches());
         JsonNode url = connection.path("jdbcUrl");
-        checkUrl(reader ? one(url).asText() : url.asText(), postgres);
+        checkUrl((reader ? one(url) : url).stringValue(""), postgres);
         return columns.size();
     }
 
@@ -206,7 +208,7 @@ final class JobValidator {
     private static void checkKeys(JsonNode object, String... names) {
         require(object.isObject());
         Set<String> allowed = Set.of(names);
-        object.fieldNames().forEachRemaining(key -> require(allowed.contains(key)));
+        require(allowed.containsAll(object.propertyNames()));
     }
 
     private static void require(boolean valid) {

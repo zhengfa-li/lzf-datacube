@@ -4,7 +4,7 @@ import { CalendarRange, LoaderCircle, RefreshCw } from 'lucide-react'
 import { reason, request, useQuery, type Run, type Task } from './api'
 import { type Workflow } from './workflowGraph'
 import { businessYesterday, canBackfill, dayCount } from './taskSchedule'
-import { date, useWorkspace } from './workspace'
+import { date, useWorkspace, type Panel } from './workspace'
 import { ErrorBox, Field, Loading, Modal } from './ui'
 import { useWorkflowWarnings } from './WorkflowWarnings'
 import './Schedule.css'
@@ -12,12 +12,10 @@ import { VersionButton } from './Versions'
 import { runWindow } from './versionFields'
 
 export function RunInfo({ run }: { run: Run }) {
-  const { tasks } = useWorkspace()
-  const task = tasks.find(item => item.id === run.taskId)
+  const task = { id: run.taskId, projectId: run.projectId, name: run.taskName }
   const window = runWindow(run)
   return <div className="schedule-info">
-    {run.configVersion && task ? <VersionButton task={task} snapshot={run.configVersion} /> :
-      <span>运行配置 {run.configVersion ? 'V' + run.configVersion : '未记录'}</span>}
+    {run.configVersion ? <VersionButton task={task} snapshot={run.configVersion} /> : <span>运行配置未记录</span>}
     {run.plannedTime && <span>计划执行 {date(run.plannedTime)}</span>}
     {run.businessDate && <span>业务日期 {run.businessDate}</span>}
     {window && <span>{window}</span>}
@@ -188,25 +186,17 @@ export function BackfillButton(props: Props) {
 }
 
 /** 仅在用户查看漏调时加载工作流，日期范围由告警预填，仍需手动提交。 */
-export function MissedBackfill({ objectType, objectId, from, to }: {
-  objectType?: string, objectId?: number, from?: string, to?: string
-}) {
-  const { projectId, tasks, navigate } = useWorkspace()
-  const [open, toggle] = useState(false)
-  const flow = useQuery<Workflow>(open && objectType === 'WORKFLOW' ? '/workflows/' + objectId : '')
-  if (!from || !to || !objectId) return null
+export function MissedBackfill({ objectType, objectId, from, to }: Extract<Panel, { kind: 'missed' }>) {
+  const { projectId, tasks, navigate, show } = useWorkspace()
+  const flow = useQuery<Workflow>(objectType === 'WORKFLOW' ? '/workflows/' + objectId : '')
   const preset = { from, to, label: '补跑漏调日期' }
-  const close = () => toggle(false)
+  const close = () => show(null)
   const task = tasks.find(item => item.id === objectId)
-  const dialog = objectType === 'TASK' && task
+  return objectType === 'TASK' && task
     ? <BackfillDialog input={{ task, preset }} close={close} />
     : flow.data && flow.data.projectId === projectId
       ? <BackfillDialog input={{ flow: flow.data, preset, inspect: id => navigate('workflows', id) }} close={close} />
       : <Modal title="补跑漏调日期" onClose={close}>
           {flow.loading ? <Loading /> : <p className="note">{flow.error || '当前项目中找不到对应的任务或工作流。'}</p>}
         </Modal>
-  return <>
-    <button type="button" className="link" onClick={() => toggle(true)}>补跑</button>
-    {open && createPortal(dialog, document.body)}
-  </>
 }

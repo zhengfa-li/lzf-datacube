@@ -1,17 +1,16 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.TextNode;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.VersionStore.Key;
 import com.ndicsh.datax.api.service.VersionStore.Summary;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,7 +22,6 @@ import static com.ndicsh.datax.api.service.CatalogService.checkProject;
 
 /** 历史查询与回滚均按项目、资源类型、资源 ID 隔离。 */
 @Service
-@RequiredArgsConstructor
 public class VersionService {
     private static final Pattern SQL_STRING = Pattern.compile("'[^']*+'");
     private final VersionStore versions;
@@ -32,6 +30,16 @@ public class VersionService {
     private final WorkflowStore workflowStore;
     private final CatalogService catalog;
     private final ObjectMapper json;
+
+    public VersionService(VersionStore versions, TaskService tasks, WorkflowService workflows,
+                          WorkflowStore workflowStore, CatalogService catalog, ObjectMapper json) {
+        this.versions = versions;
+        this.tasks = tasks;
+        this.workflows = workflows;
+        this.workflowStore = workflowStore;
+        this.catalog = catalog;
+        this.json = json;
+    }
 
     public record Rollback(@Positive long projectId, @NotNull String type, @Positive long resourceId,
                            @Positive int versionNo, @Positive int expectedVersion,
@@ -42,24 +50,22 @@ public class VersionService {
     public record Field(String field, JsonNode from, JsonNode to, boolean changed) {
     }
 
-    private void checkResource(Key key) {
-        long projectId = key.isTask() ? tasks.find(key.resourceId()).getProjectId()
-                : workflows.find(key.resourceId()).getProjectId();
-        checkProject(key.projectId(), projectId);
-    }
-
     public List<Summary> history(Key key) {
-        checkResource(key);
-        return versions.history(key);
+        // 已建档的定义即使删除也可按项目、类型和编号查看。未建档的旧定义仍校验归属。
+        List<Summary> history = versions.history(key);
+        if (history.isEmpty()) {
+            long projectId = key.isTask() ? tasks.find(key.resourceId()).getProjectId()
+                    : workflows.find(key.resourceId()).getProjectId();
+            checkProject(key.projectId(), projectId);
+        }
+        return history;
     }
 
     public List<Field> diff(Key key, int from, int to) {
-        checkResource(key);
         JsonNode left = json.valueToTree(versions.read(key, from));
         JsonNode right = from == to ? left : json.valueToTree(versions.read(key, to));
-        Set<String> fields = new LinkedHashSet<>();
-        left.fieldNames().forEachRemaining(fields::add);
-        right.fieldNames().forEachRemaining(fields::add);
+        Set<String> fields = new LinkedHashSet<>(left.propertyNames());
+        fields.addAll(right.propertyNames());
         return fields.stream().map(name -> {
             JsonNode oldValue = left.path(name);
             JsonNode newValue = right.path(name);
@@ -69,8 +75,8 @@ public class VersionService {
 
     private static JsonNode display(String field, JsonNode value) {
         // 用原值计算差异，预览中隐藏 SQL 字符串常量。
-        if ("querySql".equals(field) && value.isTextual()) {
-            return TextNode.valueOf(SQL_STRING.matcher(value.asText()).replaceAll("'***'"));
+        if ("querySql".equals(field) && value.isString()) {
+            return StringNode.valueOf(SQL_STRING.matcher(value.stringValue()).replaceAll("'***'"));
         }
         return value;
     }

@@ -5,7 +5,6 @@ import com.ndicsh.datax.api.entity.QualityResult;
 import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.service.QualityService;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,9 +24,12 @@ import static com.ndicsh.datax.api.dto.Result.ok;
 /** 任务级质量规则和检测结果。 */
 @RestController
 @RequestMapping("/api/tasks/{taskId}/quality")
-@RequiredArgsConstructor
 public class QualityController {
     private final QualityService quality;
+
+    public QualityController(QualityService quality) {
+        this.quality = quality;
+    }
 
     @GetMapping
     public Result<QualityService.Overview> overview(@PathVariable long taskId) {

@@ -32,8 +32,7 @@ final class BatchDdl {
     static Layout create(Source target, String table, List<Column> source) {
         require(!source.isEmpty(), "来源表没有可用字段");
         boolean pg = target.postgres();
-        String namespace = pg ? target.getSchemaName() : target.getDatabaseName();
-        String qualified = quote(target, namespace) + "." + quote(target, table);
+        String qualified = MetadataService.qualifiedTable(target, table);
         List<Column> output = new ArrayList<>();
         List<String> definitions = new ArrayList<>();
         List<String> warnings = new ArrayList<>();

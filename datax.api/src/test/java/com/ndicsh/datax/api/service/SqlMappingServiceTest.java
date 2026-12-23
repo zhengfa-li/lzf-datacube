@@ -1,10 +1,10 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.dto.SqlIssue;
 import com.ndicsh.datax.api.service.MetadataService.Column;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -82,10 +82,10 @@ class SqlMappingServiceTest {
         var inspection = result.inspection();
         assertEquals(List.of(SqlIssue.Level.BLOCKING, SqlIssue.Level.RISK, SqlIssue.Level.INFO),
                 inspection.issues().stream().map(SqlIssue::level).toList());
-        var response = new ObjectMapper().valueToTree(inspection);
+        var response = new JsonMapper().valueToTree(inspection);
         assertEquals(3, response.path("warnings").size());
-        assertEquals("BLOCKING", response.at("/issues/0/level").asText());
-        assertEquals(response.at("/warnings/0").asText(), response.at("/issues/0/message").asText());
+        assertEquals("BLOCKING", response.at("/issues/0/level").stringValue());
+        assertEquals(response.at("/warnings/0").stringValue(), response.at("/issues/0/message").stringValue());
         assertThrows(BusinessException.class, result::requireRunnable);
     }
 }

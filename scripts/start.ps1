@@ -4,8 +4,15 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 $runtime = Join-Path $root '.runtime'
 $null = New-Item -ItemType Directory -Path $runtime -Force
+. "$PSScriptRoot\jdk.ps1"
+$java = Join-Path (Get-DataxJavaHome) 'bin\java.exe'
+if ($env:DATAX_JAVA) {
+    if (-not (Test-Path -LiteralPath $env:DATAX_JAVA -PathType Leaf) -or
+        (& $env:DATAX_JAVA --version | Select-Object -First 1) -notmatch '^(?:openjdk|java) 25(?:\.|\s|$)') {
+        throw 'Set DATAX_JAVA to the JDK 25 java.exe, or unset it to use the worker JVM.'
+    }
+}
 if (-not $env:DATAX_HOME) { & "$root\datax.service\scripts\prepare-datax.ps1" }
-$java = (Get-Command java.exe -ErrorAction Stop).Source
 $apiPort = if ($env:API_PORT) { [int]$env:API_PORT } else { 8090 }
 $modules = @('datax.service','datax.api')
 foreach ($module in $modules) {
@@ -38,7 +45,7 @@ Start-DataxModule 'datax.service' $java "$root\datax.service" @('-Dfile.encoding
 Start-DataxModule 'datax.api' $java "$root\datax.api" @('-Dfile.encoding=UTF-8','-jar','target/datax.api.jar') $apiPort
 if (-not $NoWeb) {
     if (-not $env:DATAX_API_URL) { $env:DATAX_API_URL = "http://127.0.0.1:$apiPort" }
-    Start-DataxModule 'datax.web' $node "$root\datax.web" @('node_modules/vite/bin/vite.js','preview','--configLoader','runner') 5173
+    Start-DataxModule 'datax.web' $node "$root\datax.web" @('node_modules/vite/bin/vite.js','preview') 5173
 }
 $endpoint = if ($NoWeb) { "http://127.0.0.1:$apiPort" } else { 'http://127.0.0.1:5173' }
 $deadline = [DateTime]::UtcNow.AddSeconds(150)

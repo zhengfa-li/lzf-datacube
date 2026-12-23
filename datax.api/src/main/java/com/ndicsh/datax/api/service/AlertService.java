@@ -6,7 +6,6 @@ import com.ndicsh.datax.api.entity.TaskRun;
 import com.ndicsh.datax.api.entity.Workflow;
 import com.ndicsh.datax.api.entity.WorkflowRun;
 import com.ndicsh.datax.api.mapper.AlertMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,26 +15,31 @@ import java.time.format.DateTimeFormatter;
 import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 
-/** 在实例进入终态的事务内写入一次。自动重试尚未结束时不报失败。 */
+/** 在实例结束或转入待核对状态的事务内写入告警。自动重试尚未结束时不报失败。 */
 @Service
-@RequiredArgsConstructor
 public class AlertService {
     private static final DateTimeFormatter MOMENT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private final AlertMapper alerts;
 
-    void taskFinished(TaskRun run) {
-        String kind = taskKind(run);
+    public AlertService(AlertMapper alerts) {
+        this.alerts = alerts;
+    }
+
+    void taskFinished(TaskRun run, String errorCode) {
+        String kind = taskKind(run, errorCode);
         if (kind != null) {
             String message = "EMPTY".equals(kind) ? "同步成功，本次读取 0 行，请检查来源数据和筛选范围" : run.getMessage();
             raise(run.getProjectId(), kind, "TASK", run.getTaskId(), run.getId(), run.getTaskName(), message);
         }
     }
 
-    static String taskKind(TaskRun run) {
-        if ("FAILED".equals(run.getStatus())) {
-            return run.getMessage() != null && run.getMessage().startsWith("DataX 执行超时") ? "TIMEOUT" : "FAILED";
-        }
-        return "SUCCEEDED".equals(run.getStatus()) && Long.valueOf(0).equals(run.getReadCount()) ? "EMPTY" : null;
+    static String taskKind(TaskRun run, String errorCode) {
+        return switch (run.getStatus()) {
+            case "UNKNOWN" -> "UNKNOWN";
+            case "FAILED" -> "TIMEOUT".equals(errorCode) ? "TIMEOUT" : "FAILED";
+            case "SUCCEEDED" -> Long.valueOf(0).equals(run.getReadCount()) ? "EMPTY" : null;
+            default -> null;
+        };
     }
 
     void workflowFinished(WorkflowRun run) {
@@ -54,7 +58,7 @@ public class AlertService {
     void checkSchedule(SyncTask task, LocalDateTime now, boolean busy) {
         for (var gap : MissedSchedule.windows(task.getCron(), task.getNextRunTime(), now, busy)) {
             missed(task.getProjectId(), "TASK", task.getId(), task.getName(), gap,
-                    busy ? "任务运行中或正在补数据" : "调度延迟跨过了后续计划");
+                    busy ? "任务或目标表正在使用，或执行结果待核对" : "调度延迟跨过了后续计划");
         }
     }
 
@@ -102,7 +106,7 @@ public class AlertService {
         require(row != null, "当前项目中没有此告警");
         if (!Boolean.TRUE.equals(row.getHandled())) {
             row.setHandled(true);
-            row.setHandledTime(LocalDateTime.now());
+            row.setHandledTime(LocalDateTime.now(SchedulingSql.ZONE));
             require(alerts.updateById(row) == 1, "更新告警状态失败");
             // 使用数据库实际保存的毫秒精度及审计时间，确保首次和重复处理返回一致。
             return alerts.selectById(id);

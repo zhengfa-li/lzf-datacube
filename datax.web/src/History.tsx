@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useQuery } from './api'
 import { SearchBox } from './ui'
 import { historyPath, pageCount, type Filters, type HistoryPage } from './historyModel'
+import type { InstanceRef } from './operationsModel'
 import './history.css'
 
 // 切换项目、日期和筛选条件时从第一页查询，不在截断后的列表上筛选。
@@ -17,6 +18,12 @@ export function useHistory<T extends HistoryPage<unknown>>(endpoint: string, fil
     if (position.path !== path || current !== page) set({ path, page: current })
   }, [position.path, path, page, current])
   return { ...result, go: (value: number) => set({ path, page: value }) }
+}
+
+export function InstanceName({ item }: { item: InstanceRef }) {
+  return <><strong className="clip" title={item.name}>{item.name}</strong>
+    <small className="sub">{item.objectType === 'TASK' ? '同步任务' : '工作流'}
+      {item.runId ? ' · 实例 #' + item.runId : ' · 未生成实例'}</small></>
 }
 
 export function HistorySearch({ set, placeholder }: { set: (value: string) => void, placeholder: string }) {

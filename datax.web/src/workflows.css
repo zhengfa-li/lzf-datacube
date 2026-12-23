@@ -18,13 +18,12 @@
 .wf-empty svg:last-child { color: #7651cc; background: #f1eeff; }
 .wf-info {
   display: grid;
-  grid-template-columns: minmax(130px, .9fr) minmax(140px, 1fr) minmax(195px, 1fr) auto;
+  grid-template-columns: minmax(130px, .9fr) minmax(140px, 1fr) minmax(195px, 1fr) minmax(150px, .8fr);
   align-items: start;
   gap: 16px;
   padding: 16px 20px;
   margin-bottom: 16px;
 }
-.wf-info .check { margin-top: 34px; white-space: nowrap; }
 .wf-board {
   display: grid;
   grid-template-columns: minmax(195px, 20%) minmax(0, 1fr);
@@ -196,6 +195,7 @@
 .wf-record.chosen { border-color: #87aef7; background: var(--soft); }
 .wf-runtime, .wf-metrics, .wf-select-node { font-size: 13px; flex-wrap: wrap; gap: 8px 18px; color: var(--body); }
 .wf-runtime { font-size: 12px; padding: 0 16px 12px; color: var(--muted); overflow-wrap: anywhere; }
+.wf-definition { padding: 10px 16px; background: var(--soft); }
 .wf-monitor { padding: 16px; }
 .wf-select-node select { max-width: min(280px, 100%); }
 .wf-log { font-size: 13px; margin-top: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -229,7 +229,6 @@
 @media (max-width: 520px) {
   .wf-title { gap: 4px; }
   .wf-info { padding: 12px; gap: 9px; grid-template-columns: minmax(0, 1fr); }
-  .wf-info .check { margin-top: 1px; }
   .wf-tools { gap: 6px; flex-wrap: wrap; }
   .wf-tools .spacer { flex-basis: 15%; }
   .wf-zoom { margin-left: 0; }

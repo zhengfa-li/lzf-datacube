@@ -1,10 +1,9 @@
 package com.ndicsh.datax.api.service;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.dto.Inputs.TaskInput;
+import com.ndicsh.datax.api.dto.PhysicalTable;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.mapper.SyncTaskMapper;
@@ -14,9 +13,10 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -40,7 +40,6 @@ import static com.ndicsh.datax.api.service.MetadataService.quote;
 
 /** 两步批量建表及建任务。每张表独立提交，绝不回删已经创建的外部表。 */
 @Service
-@RequiredArgsConstructor
 public class BatchService {
     private static final int PREVIEW_LIMIT = 128;
     private static final Duration VALIDITY = Duration.ofMinutes(10);
@@ -52,6 +51,18 @@ public class BatchService {
     private final SchemaCheckService schemas;
     private final SyncTaskMapper mapper;
     private final Map<String, Ticket> tickets = new LinkedHashMap<>();
+
+    public BatchService(CatalogService catalog, MetadataService metadata, TaskService tasks,
+                        BatchTableCreator creator, ObjectMapper json, SchemaCheckService schemas,
+                        SyncTaskMapper mapper) {
+        this.catalog = catalog;
+        this.metadata = metadata;
+        this.tasks = tasks;
+        this.creator = creator;
+        this.json = json;
+        this.schemas = schemas;
+        this.mapper = mapper;
+    }
 
     public record Item(@Size(max = 128) String sourceTable, @Size(max = 128) String targetTable,
                        @Size(max = 160) String taskName) {
@@ -126,7 +137,7 @@ public class BatchService {
         try {
             byte[] data = json.writeValueAsBytes(value);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
-        } catch (NoSuchAlgorithmException | JsonProcessingException ex) {
+        } catch (NoSuchAlgorithmException | JacksonException ex) {
             throw new IllegalStateException("生成预览校验值失败", ex);
         }
     }
@@ -158,7 +169,7 @@ public class BatchService {
         Context context = new Context(source, target, Set.copyOf(metadata.tables(source)),
                 Set.copyOf(metadata.tables(target)));
         Set<String> sources = new HashSet<>();
-        Set<String> targets = new HashSet<>();
+        Set<PhysicalTable> targets = new HashSet<>();
         List<Plan> plans = new ArrayList<>();
         for (Item item : input.items()) {
             try {
@@ -167,7 +178,7 @@ public class BatchService {
                 String name = CatalogService.text(item.taskName());
                 require(!name.isEmpty() && name.length() <= 80, "任务名称需为 1 至 80 个字符");
                 require(sources.add(item.sourceTable()), "来源表重复");
-                require(targets.add(item.targetTable().toLowerCase(Locale.ROOT)), "本批次目标表重复");
+                require(targets.add(PhysicalTable.of(target, item.targetTable())), "本批次目标表重复");
                 require(names.add(name.toLowerCase(Locale.ROOT)), "任务名称重复或已存在");
                 plans.add(plan(context, item, input.writeMode()));
             } catch (BusinessException ex) {
@@ -183,7 +194,7 @@ public class BatchService {
         Source target = context.target();
         require(context.from().contains(item.sourceTable()), "来源表不存在或没有读取权限");
         require(MetadataService.visible(target, item.targetTable()), "管理表不能作为目标");
-        require(!JobFactory.sameEndpoint(source, target) || !item.sourceTable().equalsIgnoreCase(item.targetTable()),
+        require(!PhysicalTable.of(source, item.sourceTable()).equals(PhysicalTable.of(target, item.targetTable())),
                 "来源和目标是同一张表，请修改目标表名");
         List<Column> from = metadata.columns(source, item.sourceTable());
         require(from.size() <= 1024, "来源字段不能超过 1024 个");
@@ -208,8 +219,8 @@ public class BatchService {
         Row row = new Row(item.sourceTable(), item.targetTable(), item.taskName().strip(),
                 exists ? "EXISTING" : "CREATE", exists ? "" : layout.ddl(), mappings, warnings, true,
                 exists ? "复用目标表，不修改结构" : "创建目标表后生成任务", null);
-        String signature = digest(List.of(MetadataService.url(source), source.getUsername(),
-                MetadataService.url(target), target.getUsername(), from, to, row));
+        String signature = digest(List.of(JdbcConnections.url(source), source.getUsername(),
+                JdbcConnections.url(target), target.getUsername(), from, to, row));
         return new Plan(row, target, layout, signature);
     }
 

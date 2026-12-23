@@ -1,11 +1,11 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.JsonNode;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -26,9 +26,9 @@ class SplitKeyTest {
         JobFactory jobs = factory(false);
         assertThat(reader(jobs).has("splitPk")).isFalse();
         task.setSplitPk("id");
-        JsonNode job = new ObjectMapper().valueToTree(jobs.build(task, false).job());
-        assertThat(job.at("/job/content/0/reader/parameter/splitPk").asText()).isEqualTo("id");
-        assertThat(job.at("/job/content/0/reader/parameter/where").asText())
+        JsonNode job = new JsonMapper().valueToTree(jobs.build(task, false).job());
+        assertThat(job.at("/job/content/0/reader/parameter/splitPk").stringValue()).isEqualTo("id");
+        assertThat(job.at("/job/content/0/reader/parameter/where").stringValue())
                 .isEqualTo("`valid` = 1 AND `id` > 38 AND `id` <= 56");
         assertThat(job.at("/job/content/0/writer/parameter").has("splitPk")).isFalse();
     }
@@ -42,8 +42,8 @@ class SplitKeyTest {
         task.setWatermark("2026-12-08 00:00:00");
         task.setBusinessDate(LocalDate.of(2026, 12, 2));
         JsonNode reader = reader(factory(true));
-        assertThat(reader.path("splitPk").asText()).isEqualTo("id");
-        assertThat(reader.path("where").asText()).isEqualTo(
+        assertThat(reader.path("splitPk").stringValue()).isEqualTo("id");
+        assertThat(reader.path("where").stringValue()).isEqualTo(
                 "\"valid\" IS TRUE AND \"created\" >= '2026-12-02 00:00:00' AND \"created\" < '2026-12-03 00:00:00'");
     }
 
@@ -72,7 +72,7 @@ class SplitKeyTest {
     }
 
     private JsonNode reader(JobFactory jobs) {
-        return new ObjectMapper().valueToTree(jobs.build(task, true).job()).at("/job/content/0/reader/parameter");
+        return new JsonMapper().valueToTree(jobs.build(task, true).job()).at("/job/content/0/reader/parameter");
     }
 
     private JobFactory factory(boolean pg) {
@@ -82,9 +82,14 @@ class SplitKeyTest {
         var source = new Source();
         source.setDbType(pg ? "POSTGRESQL" : "MYSQL");
         source.setHost("localhost");
+        source.setPort(pg ? 5432 : 3306);
+        source.setDatabaseName("sales");
         source.setSchemaName("public");
         var target = new Source();
+        target.setDbType("MYSQL");
         target.setHost("target");
+        target.setPort(3306);
+        target.setDatabaseName("warehouse");
         when(catalog.source(1L, 2L)).thenReturn(source);
         when(catalog.source(1L, 3L)).thenReturn(target);
         when(secrets.open(null)).thenReturn("value");
@@ -94,6 +99,6 @@ class SplitKeyTest {
                 : List.of(id, flag));
         when(metadata.columns(target, "ods_orders")).thenReturn(List.of(id));
         return new JobFactory(catalog, metadata, secrets, mock(SqlMappingService.class),
-                new SchemaCheckService(catalog, metadata, new ObjectMapper()));
+                new SchemaCheckService(catalog, metadata, new JsonMapper()));
     }
 }

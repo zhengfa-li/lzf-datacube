@@ -93,3 +93,19 @@ test('续跑排除已经成功或仅复检的节点，仍检查待执行节点�
   flow.nodes.find(n => n.taskId === 2).qualityBlocked = true
   assert.deepEqual(warnings(flow, list), [['WRITE_WRITE', 3, 4]])
 })
+
+test('相同物理库的读写账号共用血缘节点和外部依赖，保留两个资产入口', () => {
+  const sources = [{ id: 1, endpointKey: 'same' }, { id: 2, endpointKey: 'same' }]
+  const assets = sources.map(s => ({ id: s.id, sourceId: s.id, tableName: 'B' }))
+  const tasks = [task(1, 'A', 'B'), { ...task(2, 'B', 'C'), sourceId: 2 }]
+  const graph = buildLineage(assets, tasks, taskSources, sources)
+  assert.equal(graph.size, 3)
+  const middle = [...graph.values()].find(t => t.tableName === 'B')
+  assert.deepEqual([...middle.assetIds], [1, 2])
+  assert.deepEqual([...middle.sourceIds], [1, 2])
+  assert.equal(middle.upstream.size, 1)
+  assert.equal(middle.downstream.size, 1)
+  const flow = { nodes: [{ type: 'TASK', taskId: 2, id: 'b' }], edges: [] }
+  assert.equal(dependencyWarnings(flow, tasks, taskSources, sources)[0].kind, 'EXTERNAL')
+  assert.equal(dependencyWarnings(flow, tasks, taskSources).length, 0)
+})

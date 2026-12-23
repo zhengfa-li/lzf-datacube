@@ -84,7 +84,7 @@ class WorkflowPreflightTest {
         when(jobs.build(last, true, watch)).thenThrow(new BusinessException("目标主键未映射"));
         var report = check.check(9L);
         assertThat(report.errors()).isNotEmpty();
-        assertThat(report.nodes().get(0).errors()).containsExactly("任务正在执行、等待重试或补数据", "连接失败");
+        assertThat(report.nodes().get(0).errors()).containsExactly("任务正在执行、等待重试、质量检测、补数据或结果待核对", "连接失败");
         assertThat(report.nodes().get(1).errors()).containsExactly("目标主键未映射");
     }
 

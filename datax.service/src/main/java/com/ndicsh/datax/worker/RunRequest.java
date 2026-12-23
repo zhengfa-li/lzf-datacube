@@ -1,9 +1,9 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import tools.jackson.databind.JsonNode;
 
 /** job 为完整的 DataX 配置，禁止在异常或日志中序列化请求。 */
 public record RunRequest(@Positive long id, @NotNull JsonNode job,

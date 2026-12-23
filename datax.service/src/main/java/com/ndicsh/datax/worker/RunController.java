@@ -29,7 +29,7 @@ public class RunController {
     }
 
     @GetMapping("/health")
-    public DataxEngine.Health health() {
+    public RunService.Health health() {
         return service.health();
     }
 
@@ -48,14 +48,25 @@ public class RunController {
         return service.cancel(id);
     }
 
+    @PutMapping("/runs/{id}/acknowledgment")
+    public void acknowledge(@PathVariable long id) {
+        service.acknowledge(id);
+    }
+
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, String>> error(ResponseStatusException ex) {
-        return ResponseEntity.status(ex.getStatusCode()).body(Map.of("message", ex.getReason()));
+        String code = switch (ex.getStatusCode().value()) {
+            case 404 -> "NOT_FOUND";
+            case 429 -> "QUEUE_FULL";
+            case 503 -> "WORKER_NOT_READY";
+            default -> "REJECTED";
+        };
+        return ResponseEntity.status(ex.getStatusCode()).body(Map.of("errorCode", code, "message", ex.getReason()));
     }
 
     @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
             MethodArgumentTypeMismatchException.class})
     public ResponseEntity<Map<String, String>> invalidRequest() {
-        return ResponseEntity.badRequest().body(Map.of("message", "请检查实例编号、任务配置和超时时间"));
+        return ResponseEntity.badRequest().body(Map.of("errorCode", "REJECTED", "message", "请检查实例编号、任务配置和超时时间"));
     }
 }

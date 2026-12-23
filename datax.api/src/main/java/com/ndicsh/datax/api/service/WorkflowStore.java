@@ -1,14 +1,13 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.entity.Workflow;
 import com.ndicsh.datax.api.entity.WorkflowRun;
 import com.ndicsh.datax.api.mapper.WorkflowMapper;
 import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Set;
@@ -18,7 +17,6 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 序列化工作流快照，提供事务内的互斥和引用检查。 */
 @Component
-@RequiredArgsConstructor
 class WorkflowStore {
     static final String RUNNING = "RUNNING";
     static final String CANCELLING = "CANCELLING";
@@ -27,10 +25,16 @@ class WorkflowStore {
     private final WorkflowMapper workflows;
     private final WorkflowRunMapper instances;
 
+    public WorkflowStore(ObjectMapper json, WorkflowMapper workflows, WorkflowRunMapper instances) {
+        this.json = json;
+        this.workflows = workflows;
+        this.instances = instances;
+    }
+
     String encode(WorkflowGraph graph) {
         try {
             return json.writeValueAsString(graph);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new BusinessException("工作流序列化失败", e);
         }
     }
@@ -38,7 +42,7 @@ class WorkflowStore {
     WorkflowGraph decode(String value) {
         try {
             return json.readValue(value, WorkflowGraph.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new BusinessException("工作流数据损坏", e);
         }
     }
@@ -74,6 +78,14 @@ class WorkflowStore {
     boolean busy(long workflowId) {
         return instances.exists(lambdaQuery(WorkflowRun.class).eq(WorkflowRun::getWorkflowId, workflowId)
                 .in(WorkflowRun::getStatus, ACTIVE));
+    }
+
+    List<WorkflowGraph.Node> scheduledReferences(long projectId, Long taskId) {
+        return workflows.selectList(lambdaQuery(Workflow.class).eq(Workflow::getProjectId, projectId)
+                        .eq(Workflow::getEnabled, true).select(Workflow::getGraphJson))
+                .stream().map(row -> decode(row.getGraphJson())).flatMap(graph -> graph.nodes().stream())
+                .filter(node -> taskId.equals(node.taskId())
+                        || node.external() != null && taskId.equals(node.external().taskId())).toList();
     }
 
     void checkTask(long projectId, Long taskId, boolean deleting) {

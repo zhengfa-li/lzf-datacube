@@ -1,0 +1,51 @@
+nav .project-switch { margin-top: 14px; }
+.home .page-title { flex-wrap: wrap; gap: 10px; }
+.home .page-title label { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.home .page-title select { min-width: 150px; max-width: min(240px, 60vw); color: var(--ink); }
+.home-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.home-stats .stat { align-items: center; padding: 16px; gap: 12px; font-size: 13px; }
+.home-stats b { overflow-wrap: anywhere; line-height: 1.25; }
+.home-stats button .tile { background: #fff0ee; color: #cf4a41; }
+.home .home-error { color: #c62f3f; white-space: normal; overflow-wrap: anywhere; }
+.home .overview-grid { grid-template-columns: minmax(0, 1.4fr) minmax(330px, 1fr); }
+.home-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+}
+.home-kpis b { display: block; color: var(--ink); font-size: 21px; font-weight: 600; overflow-wrap: anywhere; }
+.home h3 small { font-weight: 400; margin-left: 5px; }
+.home .summary > h3 { margin-bottom: 16px; }
+.home-capacity {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0;
+  color: var(--body);
+  font-size: 13px;
+}
+.home-capacity progress { width: 100%; min-width: 0; height: 10px; accent-color: var(--blue); }
+.home .op-records + .op-records { margin-top: 18px; }
+@media (max-width: 1160px) {
+  .home-stats .stat { padding: 12px; gap: 8px; }
+  .home-stats .tile { display: none; }
+  .home .summary { padding: 16px; }
+}
+@media (max-width: 720px) {
+  .home .overview-grid { grid-template-columns: 1fr; }
+  .home-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-stats button { grid-column: span 2; }
+  .home-stats button .stat-arrow { display: block; }
+  .home-stats .stat b, .home-kpis b { font-size: 18px; }
+}
+@media (max-width: 400px) {
+  .home-kpis { font-size: 12px; }
+  .home-kpis b { font-size: 15px; }
+  .home .summary { padding: 12px; }
+}

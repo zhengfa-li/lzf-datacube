@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { historyPath, pageCount } from '../src/historyModel.ts'
 import {
-  aggregate, duration, kinds, shanghaiToday, shiftMonth, weekdayOffset,
+  aggregate, alertTarget, duration, elapsed, handlingPath, kinds, rate, shanghaiToday, shiftMonth, weekdayOffset,
 } from '../src/operationsModel.ts'
 
 const day = { total: 0, succeeded: 0, failed: 0, running: 0, cancelled: 0, averageSeconds: 0 }
@@ -40,14 +40,37 @@ test('无完成实例时不显示虚假的成功率或耗时，零秒和零成�
 })
 
 test('告警筛选请求保留待处理条件、日期和特殊字符，空值不参与筛选', () => {
-  const path = historyPath('/operations/alerts', {
+  const path = historyPath('/home/alerts', {
     projectId: 7, kind: 'QUALITY', handled: false, date: '2026-12-13', query: '  客户 & 50%_+  ', unused: undefined,
   }, 20)
   const params = Object.fromEntries(new URL(path, 'http://localhost').searchParams)
   assert.deepEqual(params, {
     projectId: '7', kind: 'QUALITY', handled: 'false', date: '2026-12-13', query: '客户 & 50%_+', size: '20',
   })
-  assert.deepEqual(Object.keys(kinds).sort(), ['DEPENDENCY', 'EMPTY', 'FAILED', 'MISSED', 'QUALITY', 'SCHEMA', 'TIMEOUT'])
+  assert.deepEqual(Object.keys(kinds).sort(), ['DEPENDENCY', 'EMPTY', 'FAILED', 'MISSED', 'QUALITY', 'SCHEMA', 'TIMEOUT', 'UNKNOWN'])
+})
+
+test('首页告警默认不限制项目，处理和查看时始终使用记录的项目与对象', () => {
+  assert.equal(historyPath('/home/alerts', { projectId: undefined, handled: false }, 10),
+    '/home/alerts?handled=false&size=10')
+  const a = { id: 6, projectId: 72, runId: 7, objectId: 13, kind: 'FAILED', objectType: 'TASK' }
+  assert.equal(handlingPath(a), '/alerts/6/handling?projectId=72')
+  assert.deepEqual(alertTarget(a), { kind: 'log', id: 7 })
+  assert.deepEqual(alertTarget({ ...a, objectType: 'WORKFLOW' }), { kind: 'workflow-run', id: 7 })
+  const missed = { ...a, kind: 'MISSED', runId: 0 }
+  assert.equal(alertTarget(missed), undefined)
+  assert.deepEqual(alertTarget({ ...missed, missedFrom: '2026-01-01', missedTo: '2026-01-04' }),
+    { kind: 'missed', objectType: 'TASK', objectId: 13, from: '2026-01-01', to: '2026-01-04' })
+})
+
+test('首页成功率剔除未完成与已取消实例，运行中耗时按服务端时区跨日计算', () => {
+  assert.equal(rate(aggregate([{ ...day, cancelled: 2, running: 1 }]).successRate), '—')
+  assert.equal(rate(aggregate([{ ...day, succeeded: 2, failed: 1, running: 3 }]).successRate), '66.7%')
+  const startTime = '2026-03-08T23:59:59'
+  assert.equal(elapsed({ startTime, endTime: '2026-03-09T00:00:01' }), '2 秒')
+  assert.equal(elapsed({ startTime, status: 'RUNNING' }, Date.parse('2026-03-08T16:00:59Z')), '1 分 0 秒')
+  assert.equal(elapsed({ startTime, status: 'UNKNOWN' }), '—')
+  assert.equal(elapsed({ startTime, endTime: '2026-03-08T22:00:01' }), '—')
 })
 
 test('历史记录分页越过原上限并按后端总行数计算末页', () => {

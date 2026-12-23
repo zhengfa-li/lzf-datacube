@@ -8,7 +8,6 @@ import com.ndicsh.datax.api.service.HistoryService.FlowPage;
 import com.ndicsh.datax.api.service.HistoryService.Page;
 import com.ndicsh.datax.api.service.HistoryService.Query;
 import com.ndicsh.datax.api.service.OperationsService.Problem;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,10 +18,13 @@ import static com.ndicsh.datax.api.dto.Result.ok;
 
 /** 分页查询使用独立地址，保留原运行记录列表接口。 */
 @RestController
-@RequiredArgsConstructor
 @RequestMapping("/api")
 public class HistoryController {
     private final HistoryService history;
+
+    public HistoryController(HistoryService history) {
+        this.history = history;
+    }
 
     @GetMapping("/runs/page")
     public Result<Page<TaskRun>> runs(@ModelAttribute Query params,

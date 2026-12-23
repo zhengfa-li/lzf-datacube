@@ -94,7 +94,7 @@ export function SqlWarnings({ result, saved }: { result: Pick<SqlInspection, 'wa
   const level = issues?.[0]?.level
   const Icon = level === 'INFO' ? Info : TriangleAlert
   const action = !level ? '请重新校验映射' : level === 'BLOCKING'
-    ? (saved ? '修复阻断项后才能运行' : '仍可保存，修复阻断项后才能运行') : '不阻止运行'
+    ? (saved ? '修复阻断项后才能运行或启用调度' : '未参与定时调度的任务可先保存，修复阻断项后才能运行或启用调度') : '不阻止运行'
   return <div className="sql-warnings" role="status" data-level={level}>
     <Icon size={17} />
     <div><strong>{summary} · {action}</strong>

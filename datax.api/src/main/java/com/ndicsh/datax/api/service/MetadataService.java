@@ -2,12 +2,10 @@ package com.ndicsh.datax.api.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.ndicsh.datax.api.entity.Source;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.math.BigInteger;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -31,18 +29,16 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 使用只读连接查询元数据、样本和位点。自定义查询先经 SqlSelect 校验和改写。 */
 @Service
-@RequiredArgsConstructor
 public class MetadataService {
     private static final Pattern IDENTIFIER = Pattern.compile("[a-zA-Z0-9_]{1,64}");
     private static final Pattern MYSQL_SPLIT_KEY = Pattern.compile("[a-zA-Z_][a-zA-Z0-9_]{0,63}");
     private static final Pattern PG_SPLIT_KEY = Pattern.compile("[a-z_][a-z0-9_]{0,62}");
     private static final Set<String> INTERNAL = Set.of("t_project", "t_source", "t_layer", "t_asset", "t_sync_task", "t_task_run",
             "t_workflow", "t_workflow_run", "t_backfill", "t_alert", "t_quality_rule", "t_quality_result", "t_config_version");
-    private static final String OPTIONS = "?useUnicode=true&characterEncoding=UTF-8&useSSL=false"
-            + "&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&connectTimeout=5000";
     private static final int MAX_PREVIEW_LENGTH = 512;
     private static final int PREVIEW_ROWS = 100;
     private static final int QUERY_TIMEOUT_SECONDS = 10;
+    private static final int SOCKET_TIMEOUT_SECONDS = 15;
     private static final int MAX_RESULT_COLUMNS = 1024;
     private static final String POSTGRES_COLUMNS = """
             SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
@@ -60,6 +56,10 @@ public class MetadataService {
             """;
     private final SecretStore secrets;
 
+    public MetadataService(SecretStore secrets) {
+        this.secrets = secrets;
+    }
+
     public record Column(String name, String type, boolean nullable, boolean primaryKey, String comment,
                          boolean hasDefault, @JsonIgnore boolean nullableKnown) {
         public Column(String name, String type, boolean nullable, boolean primaryKey, String comment,
@@ -75,19 +75,6 @@ public class MetadataService {
     @FunctionalInterface
     private interface Query<T> {
         T execute(Connection connection) throws SQLException;
-    }
-
-    static String url(Source source) {
-        if (source.postgres()) {
-            String schema = source.getSchemaName();
-            // JDBC currentSchema 对应 PostgreSQL search_path，未加引号的模式名会折叠为小写。
-            if (!schema.equals(schema.toLowerCase(Locale.ROOT))) {
-                schema = "%22" + schema + "%22";
-            }
-            return "jdbc:postgresql://" + source.getHost() + ":" + source.getPort() + "/" + source.getDatabaseName()
-                    + "?currentSchema=" + schema + "&connectTimeout=5";
-        }
-        return "jdbc:mysql://" + source.getHost() + ":" + source.getPort() + "/" + source.getDatabaseName() + OPTIONS;
     }
 
     static boolean isIdentifier(String name) {
@@ -112,6 +99,10 @@ public class MetadataService {
         return source.postgres() ? source.getSchemaName() : source.getDatabaseName();
     }
 
+    static String qualifiedTable(Source source, String table) {
+        return quote(source, schema(source)) + "." + quote(source, table);
+    }
+
     static boolean visible(Source source, String table) {
         if (source.postgres()) {
             return table.length() <= 63;
@@ -120,9 +111,7 @@ public class MetadataService {
     }
 
     private <T> T query(Source source, Query<T> query) {
-        String address = url(source) + (source.postgres() ? "&socketTimeout=15" : "&socketTimeout=15000");
-        try (Connection connection = DriverManager.getConnection(address,
-                source.getUsername(), secrets.open(source.getSecret()))) {
+        try (Connection connection = JdbcConnections.open(source, secrets, SOCKET_TIMEOUT_SECONDS, "")) {
             connection.setReadOnly(true);
             return query.execute(connection);
         } catch (SQLException ex) {
@@ -208,7 +197,7 @@ public class MetadataService {
     void checkSplitKey(Source source, String table, String name) {
         require((source.postgres() ? PG_SPLIT_KEY : MYSQL_SPLIT_KEY).matcher(name).matches(),
                 "分片键必须是可直接引用的列名，PostgreSQL 仅支持小写列名");
-        String sql = "SELECT " + name + " FROM " + quote(source, table) + " WHERE 1=0";
+        String sql = "SELECT " + name + " FROM " + qualifiedTable(source, table) + " WHERE 1=0";
         try {
             readOnlySql(source, sql, stmt -> {
                 ResultSetMetaData meta = stmt.getMetaData();
@@ -284,10 +273,8 @@ public class MetadataService {
     }
 
     private <T> T readOnlySql(Source source, String sql, ReadOnlyStatement<T> action) {
-        String options = source.postgres() ? "&socketTimeout=15"
-                : "&useServerPrepStmts=true&emulateUnsupportedPstmts=false&socketTimeout=15000";
-        try (Connection connection = DriverManager.getConnection(url(source) + options,
-                source.getUsername(), secrets.open(source.getSecret()))) {
+        String options = source.postgres() ? "" : "&useServerPrepStmts=true&emulateUnsupportedPstmts=false";
+        try (Connection connection = JdbcConnections.open(source, secrets, SOCKET_TIMEOUT_SECONDS, options)) {
             // PostgreSQL 驱动在显式事务内才将 setReadOnly 转为服务端只读事务。
             connection.setReadOnly(true);
             connection.setAutoCommit(false);
@@ -337,9 +324,8 @@ public class MetadataService {
     }
 
     private static String from(Source source, String table, List<Column> columns) {
-        String relation = (source.postgres() ? quote(source, schema(source)) + "." : "") + quote(source, table);
         String filter = validFilter(source, columns);
-        return " FROM " + relation + (filter.isEmpty() ? "" : " WHERE " + filter);
+        return " FROM " + qualifiedTable(source, table) + (filter.isEmpty() ? "" : " WHERE " + filter);
     }
 
     public BigInteger maximum(Source source, String table, String field, List<Column> columns, BigInteger lower) {

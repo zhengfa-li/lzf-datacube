@@ -1,14 +1,16 @@
 package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.ndicsh.datax.api.dto.RunDay;
 import com.ndicsh.datax.api.entity.Alert;
 import com.ndicsh.datax.api.entity.TaskRun;
 import com.ndicsh.datax.api.mapper.AlertMapper;
+import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.YearMonth;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,18 +37,31 @@ class OperationsServiceTest {
     }
 
     @Test
-    void calendarCountsEachRunOnceAndMeasuresOnlySuccessOrFailure() {
-        var days = OperationsService.calendar(YearMonth.of(2024, 2), List.of(
-                run("SUCCEEDED", 5), run("FAILED", 15), run("CANCELLED", 100), run("RETRY_WAIT", 0)));
+    void calendarFillsGapsAndKeepsDatabaseTotalsForLeapMonth() {
+        TaskRunMapper mapper = mock(TaskRunMapper.class);
+        var service = new OperationsService(mapper, null, mock(AlertMapper.class));
+        LocalDate day = LocalDate.of(2024, 2, 29);
+        RunDay row = new RunDay(day, 302, 299, 1, 1, 1, 10.0);
+        when(mapper.selectDays(1L, day.withDayOfMonth(1).atStartOfDay(), day.plusDays(1).atStartOfDay()))
+                .thenReturn(List.of(row));
+        var days = service.report(1L, "2024-02", true).days();
         assertEquals(29, days.size());
-        assertEquals(0, days.get(27).total());
-        var last = days.get(28);
-        assertEquals(4, last.total());
-        assertEquals(1, last.running());
-        assertEquals(1, last.cancelled());
-        assertEquals(1, last.failed());
-        assertEquals(1, last.succeeded());
-        assertEquals(10.0, last.averageSeconds());
+        assertEquals(RunDay.empty(day.minusDays(1)), days.get(27));
+        assertEquals(row, days.getLast());
+    }
+
+    @Test
+    void trendsIncludeSevenBusinessDaysAndAreIndependentOfRecentRunLimit() {
+        TaskRunMapper mapper = mock(TaskRunMapper.class);
+        var service = new OperationsService(mapper, null, null);
+        LocalDate today = LocalDate.now(SchedulingSql.ZONE);
+        RunDay row = new RunDay(today, 280, 260, 20, 0, 0, 1);
+        when(mapper.selectDays(2L, today.minusDays(6).atStartOfDay(), today.plusDays(1).atStartOfDay()))
+                .thenReturn(List.of(row));
+        var days = service.trends(2L);
+        assertEquals(7, days.size());
+        assertEquals(today.minusDays(6), days.getFirst().date());
+        assertEquals(row, days.getLast());
     }
 
     @Test
@@ -57,16 +72,18 @@ class OperationsServiceTest {
 
     @Test
     void terminalOutcomesAreDistinct() {
-        assertNull(AlertService.taskKind(run("CANCELLED", 5)));
-        assertNull(AlertService.taskKind(run("RETRY_WAIT", 5)));
+        assertNull(AlertService.taskKind(run("CANCELLED", 5), null));
+        assertNull(AlertService.taskKind(run("RETRY_WAIT", 5), null));
+        assertEquals("UNKNOWN", AlertService.taskKind(run("UNKNOWN", 5), null));
         var row = run("SUCCEEDED", 5);
-        assertEquals("EMPTY", AlertService.taskKind(row));
+        assertEquals("EMPTY", AlertService.taskKind(row, null));
         row.setReadCount(1L);
-        assertNull(AlertService.taskKind(row));
+        assertNull(AlertService.taskKind(row, null));
         row.setStatus("FAILED");
-        assertEquals("FAILED", AlertService.taskKind(row));
         row.setMessage("DataX 执行超时，进程已终止");
-        assertEquals("TIMEOUT", AlertService.taskKind(row));
+        assertEquals("FAILED", AlertService.taskKind(row, null));
+        row.setMessage("进程终止");
+        assertEquals("TIMEOUT", AlertService.taskKind(row, "TIMEOUT"));
     }
 
     @Test

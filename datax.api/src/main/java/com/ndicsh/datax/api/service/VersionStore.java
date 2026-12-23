@@ -2,14 +2,13 @@ package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.ConfigVersion;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.entity.Workflow;
 import com.ndicsh.datax.api.mapper.ConfigVersionMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -23,10 +22,14 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 在任务或工作流的保存事务和项目锁内分配版本号。 */
 @Service
-@RequiredArgsConstructor
 public class VersionStore {
     private final ConfigVersionMapper versions;
     private final ObjectMapper json;
+
+    public VersionStore(ConfigVersionMapper versions, ObjectMapper json) {
+        this.versions = versions;
+        this.json = json;
+    }
 
     public record Key(long projectId, String type, long resourceId) {
         public Key {
@@ -106,7 +109,7 @@ public class VersionStore {
         item.setVersionNo(number);
         try {
             item.setConfigJson(json.writeValueAsString(value));
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("配置版本序列化失败", ex);
         }
         require(versions.insert(item) == 1, "保存配置版本失败");
@@ -138,7 +141,7 @@ public class VersionStore {
             Object value = json.readValue(item.getConfigJson(), type);
             require(value != null, "配置版本内容为空");
             return value;
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("配置版本内容损坏", ex);
         }
     }

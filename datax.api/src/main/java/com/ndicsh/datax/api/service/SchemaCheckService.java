@@ -1,12 +1,11 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -21,11 +20,16 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 基线只保留列定义，不保存样本、连接口令和 SQL。每次检查均从当前任务重新解析两端。 */
 @Service
-@RequiredArgsConstructor
 public class SchemaCheckService {
     private final CatalogService catalog;
     private final MetadataService metadata;
     private final ObjectMapper json;
+
+    public SchemaCheckService(CatalogService catalog, MetadataService metadata, ObjectMapper json) {
+        this.catalog = catalog;
+        this.metadata = metadata;
+        this.json = json;
+    }
 
     public record Check(boolean hasBaseline, String capturedAt, List<String> changes) {
     }
@@ -74,9 +78,9 @@ public class SchemaCheckService {
         }
         tables.put("目标 " + task.getTargetTable(), columns(target, task.getTargetTable()));
         try {
-            String at = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS).toString();
+            String at = LocalDateTime.now(SchedulingSql.ZONE).truncatedTo(ChronoUnit.SECONDS).toString();
             return json.writeValueAsString(new Snapshot(at, tables));
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("表结构基线保存失败", ex);
         }
     }
@@ -93,7 +97,7 @@ public class SchemaCheckService {
             Snapshot baseline = json.readValue(task.getSchemaJson(), Snapshot.class);
             require(baseline != null && baseline.tables() != null, "结构基线无效，请重新保存同步任务");
             return baseline;
-        } catch (JsonProcessingException ex) {
+        } catch (JacksonException ex) {
             throw new BusinessException("结构基线无法读取，请重新保存同步任务", ex);
         }
     }

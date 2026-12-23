@@ -5,7 +5,6 @@ import com.ndicsh.datax.api.entity.Backfill;
 import com.ndicsh.datax.api.service.BackfillService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,10 +20,13 @@ import java.util.List;
 import static com.ndicsh.datax.api.dto.Result.ok;
 
 @RestController
-@RequiredArgsConstructor
 @RequestMapping("/api")
 public class BackfillController {
     private final BackfillService service;
+
+    public BackfillController(BackfillService service) {
+        this.service = service;
+    }
 
     public record Range(@NotNull LocalDate startDate, @NotNull LocalDate endDate) {
     }

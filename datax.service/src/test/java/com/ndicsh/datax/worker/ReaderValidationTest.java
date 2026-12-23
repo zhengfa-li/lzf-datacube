@@ -1,11 +1,11 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -24,7 +24,7 @@ class ReaderValidationTest {
 
     private void postgresReader() {
         ((ObjectNode) job.at("/job/content/0/reader")).put("name", "postgresqlreader");
-        reader.put("driverVersion", "42.7.15");
+        reader.put("driverVersion", JobValidator.POSTGRES_DRIVER_VERSION);
         reader.putArray("column").add("\"Id\"");
         connection.putArray("table").add("\"Orders\"");
         connection.putArray("jdbcUrl").add("jdbc:postgresql://127.0.0.1:5432/test?currentSchema=public&connectTimeout=5");
@@ -44,8 +44,8 @@ class ReaderValidationTest {
         JobValidator.validate(job);
         var runtime = DataxEngine.executionJob(job);
         String url = "/job/content/0/reader/parameter/connection/0/jdbcUrl/0";
-        assertThat(job.at(url).asText()).endsWith("&connectTimeout=5");
-        assertThat(runtime.at(url).asText()).isEqualTo(job.at(url).asText() + "&readOnly=true&readOnlyMode=always");
+        assertThat(job.at(url).stringValue()).endsWith("&connectTimeout=5");
+        assertThat(runtime.at(url).stringValue()).isEqualTo(job.at(url).stringValue() + "&readOnly=true&readOnlyMode=always");
         assertThat(runtime.at("/job/content/0/writer")).isEqualTo(job.at("/job/content/0/writer"));
     }
 
@@ -87,7 +87,7 @@ class ReaderValidationTest {
     @Test
     void checksReaderDriverAndConnectionShape() {
         postgresReader();
-        reader.put("driverVersion", "8.0.33");
+        reader.put("driverVersion", JobValidator.MYSQL_DRIVER_VERSION);
         assertInvalid();
         postgresReader();
         connection.put("jdbcUrl", "jdbc:postgresql://localhost:5432/test?currentSchema=public&connectTimeout=5");

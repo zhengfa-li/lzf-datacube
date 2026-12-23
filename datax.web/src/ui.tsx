@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { AlertCircle, Inbox, LoaderCircle, Plus, Search, Trash2, X } from 'lucide-react'
-import { databaseLabel, dbLabel, reason, request, type Project, type Resource, type Run } from './api'
+import { databaseLabel, dbLabel, reason, request, statusLabel, type Project, type Resource, type Run } from './api'
 import { type Panel, useWorkspace, labels } from './workspace'
 import { useWorkflowWarnings } from './WorkflowWarnings'
 
-export const statusLabel = {
-  SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消', RUNNING: '运行中', QUEUED: '排队中',
-  RETRY_WAIT: '等待重试',
-}
+export { statusLabel }
 export function Status({ run }: { run?: Pick<Run, 'status'> }) {
   return run ? <span className={'badge dot ' + run.status}>{statusLabel[run.status]}</span> : <span className="muted">未运行</span>
 }

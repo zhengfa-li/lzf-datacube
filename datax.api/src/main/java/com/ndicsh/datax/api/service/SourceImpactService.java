@@ -15,7 +15,6 @@ import com.ndicsh.datax.api.mapper.SyncTaskMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.mapper.WorkflowMapper;
 import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -35,7 +34,6 @@ import static com.ndicsh.datax.api.service.CatalogService.text;
 
 /** 只查询当前项目的有效引用。地址切换时在项目锁内重新核对，不涉及账号、密码或描述。 */
 @Service
-@RequiredArgsConstructor
 public class SourceImpactService {
     private final AssetMapper assets;
     private final SyncTaskMapper tasks;
@@ -44,6 +42,18 @@ public class SourceImpactService {
     private final TaskRunMapper runs;
     private final WorkflowRunMapper workflowRuns;
     private final BackfillMapper backfills;
+
+    public SourceImpactService(AssetMapper assets, SyncTaskMapper tasks, WorkflowMapper workflows,
+                               WorkflowStore store, TaskRunMapper runs, WorkflowRunMapper workflowRuns,
+                               BackfillMapper backfills) {
+        this.assets = assets;
+        this.tasks = tasks;
+        this.workflows = workflows;
+        this.store = store;
+        this.runs = runs;
+        this.workflowRuns = workflowRuns;
+        this.backfills = backfills;
+    }
 
     public record Reference(Long id, String name) {
     }
@@ -74,7 +84,7 @@ public class SourceImpactService {
             return;
         }
         Impact impact = inspect(current, true);
-        require(!impact.busy(), "关联任务或工作流正在运行、等待重试或补数据，暂时不能切换数据源地址");
+        require(!impact.busy(), "关联任务或工作流正在运行、等待重试、补数据或结果待核对，暂时不能切换数据源地址");
         if (!impact.tasks().isEmpty() || !impact.assets().isEmpty() || token != null) {
             require(impact.token().equals(token), "请刷新并确认数据源变更影响后再保存");
         }
@@ -153,7 +163,8 @@ public class SourceImpactService {
     private boolean active(long project, Set<Long> taskIds, List<Long> workflowIds) {
         boolean hasFlows = !workflowIds.isEmpty();
         return runs.exists(lambdaQuery(TaskRun.class).eq(TaskRun::getProjectId, project)
-                        .in(TaskRun::getTaskId, taskIds).in(TaskRun::getStatus, "QUEUED", "RUNNING", "RETRY_WAIT"))
+                        .in(TaskRun::getTaskId, taskIds)
+                        .and(q -> q.in(TaskRun::getStatus, TargetWriteGuard.OCCUPIED).or().isNotNull(TaskRun::getQualityDeadline)))
                 || (hasFlows && workflowRuns.exists(lambdaQuery(WorkflowRun.class).eq(WorkflowRun::getProjectId, project)
                         .in(WorkflowRun::getWorkflowId, workflowIds).in(WorkflowRun::getStatus, WorkflowStore.ACTIVE)))
                 || backfills.exists(lambdaQuery(Backfill.class).eq(Backfill::getProjectId, project)

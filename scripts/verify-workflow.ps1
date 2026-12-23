@@ -1,8 +1,10 @@
 [CmdletBinding()]
 param([string]$Api='http://127.0.0.1:5173/api', [string]$ProjectName='test')
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\session.ps1"
+$auth = Connect-DataxApi $Api
 function Read-DataxDemo([string]$Path) {
-    $result = Invoke-RestMethod -Uri ($Api.TrimEnd('/') + '/' + $Path) -TimeoutSec 20
+    $result = Invoke-RestMethod @auth -Uri ($Api.TrimEnd('/') + '/' + $Path) -TimeoutSec 20
     if ($result.code -ne 0) { throw "$Path $($result.message)" }
     return $result.data
 }

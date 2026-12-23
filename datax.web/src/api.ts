@@ -10,6 +10,7 @@ export interface Project extends Entity {
   description: string
 }
 export interface Source extends Project {
+  endpointKey?: string
   projectId: number
   dbType: 'MYSQL' | 'POSTGRESQL'
   schemaName: string
@@ -93,12 +94,17 @@ export function taskSources(task: Task): string[] {
   if (task.mappingMode === 'SQL' && task.sourceTables?.length) return [...new Set(task.sourceTables)]
   return task.sourceTable ? [task.sourceTable] : []
 }
+export const statusLabel = {
+  SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消', RUNNING: '运行中', QUEUED: '排队中',
+  RETRY_WAIT: '等待重试', UNKNOWN: '待核对',
+}
 export interface Run extends Entity {
   projectId: number
   taskId: number
   taskName: string
-  status: 'QUEUED' | 'RUNNING' | 'RETRY_WAIT' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
+  status: keyof typeof statusLabel
   triggerType: 'MANUAL' | 'CRON' | 'WORKFLOW' | 'BACKFILL'
+  qualityPending?: boolean
   qualityStatus?: 'PENDING' | 'PASSED' | 'BLOCKED' | 'MISSING' | 'RECHECK_FAILED' | 'RECHECKED' | 'UNAVAILABLE' | null
   configVersion?: number | null
   plannedTime?: string | null
@@ -116,11 +122,26 @@ export interface Run extends Entity {
   message: string
   log?: string | null
 }
-export type RunSummary = Pick<Run, 'id' | 'taskId' | 'status' | 'startTime'> & { lastSuccessTime?: string | null }
-export type Health = { ready: boolean, message: string }
+export type RunSummary = Pick<Run, 'id' | 'taskId' | 'status' | 'startTime' | 'qualityPending'> & {
+  lastSuccessTime?: string | null
+  attempt?: number
+  nextRetryTime?: string | null
+}
+export interface Health {
+  ready: boolean
+  message: string
+  running?: number
+  queued?: number
+  parallelism?: number
+  queueCapacity?: number
+}
 export type Resource = 'projects' | 'sources' | 'assets' | 'layers' | 'tasks'
 export const running = (run: Pick<Run, 'status'>) =>
   run.status === 'QUEUED' || run.status === 'RUNNING' || run.status === 'RETRY_WAIT'
+export const checkingQuality = (run: Pick<Run, 'qualityPending' | 'qualityStatus'>) =>
+  !!run.qualityPending || run.qualityStatus === 'PENDING'
+export const occupied = (run: Pick<Run, 'status' | 'qualityStatus' | 'qualityPending'>) =>
+  running(run) || run.status === 'UNKNOWN' || checkingQuality(run)
 export const tablePath = (id: number, table: string, type = 'columns') =>
   id && table ? '/sources/' + id + '/' + type + '?table=' + encodeURIComponent(table) : ''
 export const tables = (id: number) => id ? '/sources/' + id + '/tables' : ''
@@ -130,12 +151,56 @@ export function reason(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请稍后重试。'
 }
 
+// CSRF 令牌只在当前页面内存中保存。登录后会话已更新，须重新领取令牌。
+let csrfToken = ''
+export const authEvents = new EventTarget()
+
+export async function currentUser(signal?: AbortSignal) {
+  const current = await request<{ username: string | null, csrfToken: string }>('/auth/current', 'GET', undefined, signal)
+  if (!current.csrfToken) throw new Error('未获取到登录凭据，请刷新页面。')
+  if (!signal?.aborted) csrfToken = current.csrfToken
+  return current.username
+}
+
+export async function login(username: string, password: string) {
+  if (!csrfToken) await currentUser()
+  await request('/auth/login', 'POST', new URLSearchParams({ username, password }))
+  csrfToken = ''
+  const user = await currentUser()
+  if (!user) throw new Error('登录未生效，请检查浏览器是否允许 Cookie。')
+  return user
+}
+
+export async function logout() {
+  const token = csrfToken
+  await request('/auth/logout', 'POST')
+  if (token === csrfToken) clearSession('logout')
+}
+
+export function clearSession(event: 'logout' | 'expired' = 'expired') {
+  csrfToken = ''
+  authEvents.dispatchEvent(new Event(event))
+}
+
 export async function request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const token = csrfToken
+  const headers = new Headers()
+  if (method !== 'GET') {
+    if (!token) throw new Error('请先登录。')
+    headers.set('X-CSRF-TOKEN', token)
+  }
+  const form = body instanceof URLSearchParams
+  if (!form && body != null) headers.set('Content-Type', 'application/json')
   const res = await fetch('/api' + path, {
-    method, signal,
-    headers: body == null ? undefined : { 'Content-Type': 'application/json' },
-    body: body == null ? undefined : JSON.stringify(body),
+    method, signal, headers,
+    body: form ? body : body == null ? undefined : JSON.stringify(body),
   })
+  // 只响应当前会话的失效通知。取消轮询和旧请求的迟到响应不能登出新会话。
+  if ((res.status === 403 || (res.status === 401 && path !== '/auth/login')) &&
+      token && token === csrfToken && !signal?.aborted) {
+    clearSession()
+    throw new Error('登录已失效，请重新登录。')
+  }
   const json = await res.json().catch(() => null)
   if (!res.ok || json?.code !== 0) throw new Error(json?.message || 'datax.api 响应异常（' + res.status + '），请检查服务状态。')
   return json.data as T

@@ -9,7 +9,6 @@ import com.ndicsh.datax.api.entity.WorkflowRun;
 import com.ndicsh.datax.api.mapper.QualityResultMapper;
 import com.ndicsh.datax.api.mapper.QualityRuleMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -24,13 +23,21 @@ import static com.ndicsh.datax.api.service.CatalogService.text;
 
 /** 仅复检已完成写入的节点。原自动检测记录保持不变，复检结果单独关联原同步实例。 */
 @Component
-@RequiredArgsConstructor
 class WorkflowRecheck {
     private final TaskService tasks;
     private final TaskRunMapper runs;
     private final QualityRuleMapper rules;
     private final QualityResultMapper results;
     private final QualityService quality;
+
+    public WorkflowRecheck(TaskService tasks, TaskRunMapper runs, QualityRuleMapper rules,
+                           QualityResultMapper results, QualityService quality) {
+        this.tasks = tasks;
+        this.runs = runs;
+        this.rules = rules;
+        this.results = results;
+        this.quality = quality;
+    }
 
     Map<Long, List<QualityResult>> evaluate(WorkflowRun failed) {
         Map<Long, List<QualityResult>> checked = new LinkedHashMap<>();

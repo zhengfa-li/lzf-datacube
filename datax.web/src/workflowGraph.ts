@@ -1,4 +1,6 @@
-export type NodeState = 'WAITING' | 'READY' | 'QUEUED' | 'RUNNING' | 'RETRY_WAIT' | 'CANCELLED' | 'FAILED' | 'SUCCEEDED' | 'SKIPPED'
+import type { Run } from './api'
+
+export type NodeState = Run['status'] | 'WAITING' | 'READY' | 'SKIPPED'
 export type RunState = 'RUNNING' | 'CANCELLING' | 'CANCELLED' | 'FAILED' | 'SUCCEEDED'
 
 export interface External {

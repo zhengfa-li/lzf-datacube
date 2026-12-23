@@ -1,25 +1,39 @@
 # datax.api
 
-Java 17、Spring Boot 3.4.3、MyBatis-Plus、MySQL 元数据库。无注册中心、Redis 或登录流程。工程只通过 HTTP 调用 datax.service。
+Java 25、Spring Boot 4.2.1、MyBatis-Plus 3.5.19、Jackson 3、Spring Security、MySQL 元数据库。单实例运行，无注册中心和 Redis。工程只通过 HTTP 调用 datax.service。MyBatis 和 MyBatis-Spring 由 MyBatis-Plus 的 Spring Boot 4 Starter 引入。服务使用构造器注入，实体类使用标准 JavaBean 访问方法。
 
-在本目录执行 `D:\workspace\build\maven\bin\mvn.cmd -o package`，再执行 `java -jar target/datax.api.jar`。首次部署若本地仓库缺少依赖，去掉 `-o`。单独启动时默认监听 127.0.0.1:8090。
+将 `JAVA_HOME` 和 `PATH` 切到 JDK 25，在本目录执行 `..\mvnw.cmd package`，再执行 `java -jar target/datax.api.jar`。单独启动时默认监听 127.0.0.1:8090。若管理库或业务库的 MySQL 版本低于 8.4，在仓库根目录执行 `.\mvnw.cmd -Plegacy-mysql clean verify`，统一构建 API 和执行器。两端共用[驱动版本配置](../config/datax-jdbc.properties)，构建时由[父 POM](../pom.xml)写入版本。
 
 | 环境变量 | 作用 |
 | --- | --- |
 | API_PORT | HTTP 端口，默认 8090 |
+| DATAX_ADMIN_USER、DATAX_ADMIN_PASSWORD | 工作台单账号，默认 admin / admin。无用户表或角色配置 |
+| DATAX_PARALLELISM | 工作流并发数，正整数，默认 2。与执行器设置一致 |
 | DB_USER、DB_PASSWORD | 管理库 localhost:3306/datax 的账号和口令，默认 root、空口令 |
 | DATAX_WORKER_URL | 执行器基地址，默认 http://127.0.0.1:8091 |
 | DATAX_KEY_FILE | 连接密钥文件，默认 .runtime/source.key。备份时应与数据库分开保存 |
 
-管理库由 `src/main/resources/schema.sql` 自动初始化。升级已有数据源表时，应用补充 db_type 和 schema_name 列。应从本项目目录启动，以使用同一密钥。
+管理库由 `src/main/resources/schema.sql` 自动初始化。升级现有库时会为 `t_task_run` 补充物理目标摘要 `target_key`、自动检测截止时间 `quality_deadline` 和两个轮询所用的普通索引。大表请预留建索引时间，并确保启动账号有相应 DDL 权限。应从本项目目录启动，以使用同一密钥。
 
 ## REST 接口
 
 前缀为 `/api`。统一响应包含 code、message、data，code 为 0 表示成功。
 
+除健康检查和会话入口外，业务请求需要登录。客户端需保留 `DATAX_SESSION` Cookie。先请求 `GET /auth/current` 取得 `data.csrfToken`，所有写请求均在 `X-CSRF-TOKEN` 头中发送该值。登录成功后重新获取令牌。未登录访问业务数据返回 HTTP 401，令牌无效返回 HTTP 403。会话保存在 API 进程内，闲置 30 分钟失效。PowerShell 调用示例见 [session.ps1](../scripts/session.ps1)。
+
 | 请求 | 说明 |
 | --- | --- |
 | GET /health | 显示执行器运行环境是否就绪 |
+| GET /auth/current | 当前账号 username 和 csrfToken，未登录时 username 为空 |
+| POST /auth/login | 表单提交 username、password，使用 application/x-www-form-urlencoded |
+| POST /auth/logout | 清除登录会话和会话 Cookie |
+| GET /home/summary | 可选 projectId，返回资源数、待处理数、近 7 天统计、实时状态和全局执行器容量。省略时汇总全部有效项目 |
+| GET /home/runs | 可选 projectId，返回最近启动的 10 条任务实例 |
+| GET /home/alerts | 跨项目或按 projectId 查询，支持 kind、handled、date、query 和分页 |
+| PUT /alerts/{id}/handling | 传告警所属 projectId，标记已处理。保持原实例状态和写入占用 |
+| GET /schedules/preview | 传 URL 编码的六段 cron，返回未来 5 次触发时间 time 和业务日期 businessDate |
+| PUT /tasks/schedules | 传 projectId、enabled 和 1 至 50 个含 id、configVersion 的 items。每个任务独立提交，返回 id、success、message |
+| GET /operations/trends | 传 projectId，返回截至北京时间今天的 7 天统计，按启动日升序，空日补零 |
 | GET /projects | 项目列表 |
 | GET /sources、/layers、/assets、/tasks | 传入 projectId 分别查看数据源、分层、目录和任务 |
 | POST /资源、PUT /资源/{id}、DELETE /资源/{id} | 新建、编辑及逻辑删除 |
@@ -48,14 +62,21 @@ Java 17、Spring Boot 3.4.3、MyBatis-Plus、MySQL 元数据库。无注册中�
 | GET /runs/latest | 传入 projectId 获取最新实例摘要。lastSuccessTime 单独统计最近同步成功时间，无成功记录时为空 |
 | GET /runs/{id} | 查看实例、日志及统计 |
 | PUT /runs/{id}/cancellation | 幂等提交取消请求，轮询至终态 |
+| POST /runs/{id}/confirm-stopped | 仅限 UNKNOWN。人工核实已停止后按失败结束，保留日志和原位点 |
+
+派发完成后，执行器持续 12 秒返回 404 时实例进入 `UNKNOWN`。该状态占用原任务和目标表，暂停关联工作流分支和补数据。确认停止前应核查实际 DataX 进程及已提交批次。网络暂时不可用时继续对账。自动重试只接受执行器明确报告的可重试错误码。
 
 工作流请求包含 projectId、name、description、cron、enabled、nodes、edges。节点由 id、type（START、TASK 或 END）、x、y 和任务节点的 taskId 组成。边的 source 和 target 指向节点 id。子任务 triggerType 为 WORKFLOW。节点实例编号 runId 可用于查看任务运行日志。
 
 运行实例记录 configVersion 和定时触发的 plannedTime。任务 lowerBound、upperBound 为字符串。通过 GET /versions/diff 指定 projectId、type（TASK 或 WORKFLOW）、resourceId、from 和 to 对比版本。旧实例缺失字段为空。
 
+删除单个定义后，原项目内的历史实例、版本、告警和质量结果仍可查询。归档定义不可直接回滚、重跑或复检。执行器按尝试编号保存终态，API 提交后确认。旧执行器上报的成功结果若含脏数据，API 仍按失败处理，保留原位点。
+
 任务 syncMode=TIME 时，delayMinutes 和 lookbackMinutes 为非负整数，默认 0。DATETIME 和无时区 TIMESTAMP 按 [位点减回看分钟数, 当前时间减延迟分钟数) 读取。DATE、补数据均按整日处理。自动重试复用原上下界，补数据不推进日常位点。
 
-工作流 TASK 节点可传 `"external":{"taskId":12,"policy":"SAME_DAY","block":true}`。上游须在同项目且位于当前工作流外，写入该节点的来源表。SAME_DAY 按业务日检查，RECENT 需传 hours（1 至 720），只计最近时段内完成的非补数实例。block 为 false 时未就绪告警后继续，为 true 时阻断该分支。省略 external 保留原行为。
+工作流 TASK 节点可传 `"external":{"taskId":12,"policy":"SAME_DAY","block":true}`。上游须在同项目且位于当前工作流外，写入该节点的来源表。SAME_DAY 按业务日检查。RECENT 需传 hours（1 至 720），排除补数，考虑尚未结束或在窗口内完成的实例。取窗口内最新派发的一条，核对成功状态、非零读写、零错误、原目标和强规则。block 为 false 时未就绪告警后继续，为 true 时阻断该分支。
+
+同步成功后，API 将自动检测截止时间与位点一并提交。有规则时保留目标表写入占用，检测并发为 2，等待上限为 60 秒。超时释放占用并告警，迟到结果不再归档。重启补检会检查同一目标的后续写入，包含其他项目和已归档的实例。
 
 每次新派发保存当时启用的质量规则快照。自动检测和工作流强规则复检均使用该快照。增量对账传 `windowed: true` 并留空两个日期字段，要求位点一对一映射。结果含 sourceWindowColumn、windowColumn、lowerBound、upperBound。手动检测无实例上下界，跳过窗口规则。
 
@@ -69,7 +90,7 @@ Java 17、Spring Boot 3.4.3、MyBatis-Plus、MySQL 元数据库。无注册中�
 
 增量任务编辑时，工作台将打开表单时的位点作为字符串 `expectedWatermark` 回传。API 在任务行锁内核对原值，发生冲突时返回业务码 400。数字位点最多 20 位，可带负号。时间位点使用 `yyyy-MM-dd HH:mm:ss`。没有 Cron 的任务保存为手动运行。
 
-编辑前后均为增量任务且更换来源、目标、表、增量字段或增量模式时，必须传 `expectedWatermark` 和 `watermarkAction`。选择 `KEEP` 时 `watermark` 须与原值一致。选择 `RESET` 时传新起点，数字与时间增量互切仅允许此选项。范围未变时兼容未传原值的旧客户端。
+编辑前后均为增量任务且更换来源、目标、表、增量字段或增量模式时，必须传 `expectedWatermark` 和 `watermarkAction`。选择 `KEEP` 时 `watermark` 须与原值一致。选择 `RESET` 时传新起点，数字与时间增量互切仅允许此选项。范围未变且未指定动作时沿用锁内最新位点，忽略请求中的新起点。主动重置也必须传 `expectedWatermark` 和 `RESET`。
 
 `POST /versions/rollback` 仅支持相同同步模式。回滚涉及增量范围变化时也须传原位点和处理方式，选择 `RESET` 时传入 `watermark`。范围未变时沿用当前位点，版本快照不保存位点。
 

@@ -1,9 +1,8 @@
 package com.ndicsh.datax.api.service;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.ndicsh.datax.api.dto.Inputs.SourceInput;
 import com.ndicsh.datax.api.dto.Inputs.WatermarkChoice;
 import com.ndicsh.datax.api.entity.Asset;
@@ -21,6 +20,7 @@ import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -41,7 +41,7 @@ class SourceImpactServiceTest {
     private final WorkflowRunMapper instances = mock(WorkflowRunMapper.class);
     private final BackfillMapper batches = mock(BackfillMapper.class);
     private final SourceImpactService service = new SourceImpactService(assets, tasks, workflows,
-            new WorkflowStore(new ObjectMapper(), workflows, instances), runs, instances, batches);
+            new WorkflowStore(new JsonMapper(), workflows, instances), runs, instances, batches);
     private final Source source = new Source();
     private final SourceInput input = new SourceInput(1L, "库", "localhost", 5432, "test", "POSTGRESQL",
             "other", "reader", "new-password", "修改说明", null);
@@ -77,7 +77,7 @@ class SourceImpactServiceTest {
         assertThat(result.tasks()).extracting(SourceImpactService.Reference::id).containsExactly(11L);
         assertThat(result.workflows()).extracting(SourceImpactService.Reference::id).containsExactly(1L, 2L);
         assertThat(result.busy()).isFalse();
-        assertThat(new ObjectMapper().writeValueAsString(result)).doesNotContain("saved-secret", "graphJson");
+        assertThat(new JsonMapper().writeValueAsString(result)).doesNotContain("saved-secret", "graphJson");
         assertThatThrownBy(() -> service.verify(source, input, "other", null))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("确认");
         service.verify(source, input, "other", result.token());
@@ -111,7 +111,8 @@ class SourceImpactServiceTest {
         when(runs.exists(any())).thenAnswer(call -> {
             LambdaQueryWrapper<TaskRun> query = call.getArgument(0);
             assertThat(query.getSqlSegment()).contains("task_id", "project_id", "status");
-            assertThat(query.getParamNameValuePairs().values()).contains(1L, 11L, "QUEUED", "RUNNING", "RETRY_WAIT");
+            assertThat(query.getParamNameValuePairs().values())
+                    .contains(1L, 11L, "QUEUED", "RUNNING", "RETRY_WAIT", "UNKNOWN");
             return true;
         });
         assertThatThrownBy(() -> service.verify(source, input, "other", token)).hasMessageContaining("等待重试");

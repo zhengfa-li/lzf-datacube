@@ -1,0 +1,47 @@
+# PostgreSQL | 投影列数（0 拒绝，-1 需展开星号）| 原始 SQL | API 注入 valid 条件后的 Worker 输入
+false|2|SELECT o.id, u.name FROM orders o LEFT JOIN users u ON u.id = o.user_id|SELECT o.id, u.name FROM (SELECT * FROM `orders` WHERE `valid` = 1) AS o LEFT JOIN (SELECT * FROM `users` WHERE `valid` = 1) AS u ON u.id = o.user_id
+false|-1|SELECT o.*, COUNT(*) AS n FROM orders o|SELECT o.*, COUNT(*) AS n FROM (SELECT * FROM `orders` WHERE `valid` = 1) AS o
+false|1|SELECT COUNT(*) AS n FROM orders WHERE name = 'a@b;test';|SELECT COUNT(*) AS n FROM (SELECT * FROM `orders` WHERE `valid` = 1) AS orders WHERE name = 'a@b;test'
+false|1|SELECT TRIM(name) AS `名称` FROM t WHERE id IN (1, 2)|SELECT Trim( name ) AS `名称` FROM (SELECT * FROM `t` WHERE `valid` = 1) AS t WHERE id IN (1, 2)
+true|2|SELECT o."Id", o.name FROM "Orders" o|SELECT o."Id", o.name FROM (SELECT * FROM "Orders" WHERE "valid" IS TRUE) AS o
+true|-1|SELECT * FROM orders|SELECT * FROM (SELECT * FROM "orders" WHERE "valid" IS TRUE) AS orders
+true|1|SELECT DATE_TRUNC('day', "CreatedAt") AS d FROM "Orders" o|SELECT DATE_TRUNC('day', "CreatedAt") AS d FROM (SELECT * FROM "Orders" WHERE "valid" IS TRUE) AS o
+false|0|DELETE FROM t|
+false|0|SELECT * FROM t; SELECT * FROM s|
+false|0|SELECT * FROM t UNION SELECT * FROM s|
+false|0|SELECT * FROM other.t|
+false|0|SELECT * FROM t JOIN x.s ON t.id=s.id|
+false|0|SELECT other.t.id FROM t|
+false|0|SELECT other.t.* FROM t|
+false|0|SELECT id FROM `订单`|
+false|0|SELECT * FROM t INTO OUTFILE 'test'|
+false|0|SELECT * FROM t FOR UPDATE|
+false|0|SELECT * FROM t LOCK IN SHARE MODE|
+false|0|SELECT @v FROM t|
+false|0|SELECT id FROM t /* comment */|
+false|0|SELECT * FROM t WHERE id IN (SELECT id FROM s)|
+false|0|SELECT load_file('a') FROM t|
+false|0|SELECT IFNULL(sleep(0), 1) FROM t|
+false|0|SELECT x FROM t ORDER BY get_lock('a', 0)|
+false|0|SELECT * FROM t JOIN s ON s.a = benchmark(1, 2)|
+false|0|SELECT other.custom_fn(t.id) FROM t|
+false|0|SELECT * FROM t WHERE id IN (1, unknown_fn(id))|
+false|0|SELECT TRIM(unknown_fn(name)) FROM t|
+false|0|SELECT GROUP_CONCAT(name ORDER BY unknown_fn(id) SEPARATOR ',') FROM t|
+false|0|SELECT * REPLACE (unknown_fn(id) AS id) FROM t|
+false|0|SELECT id FROM t QUALIFY unknown_fn(id) = 1|
+false|0|WITH s AS (SELECT id FROM t) SELECT id FROM s|
+false|0|SELECT id FROM t GROUP BY id HAVING sum(sleep(0)) > 0|
+false|0|SELECT * FROM (SELECT * FROM t) s|
+true|0|SELECT GROUP_CONCAT(name) FROM orders|
+true|0|SELECT pg_sleep(1) FROM orders|
+true|0|SELECT nextval('seq') FROM orders|
+true|0|SELECT pg_catalog.sum(amount) FROM orders|
+true|0|SELECT * FROM other.orders|
+true|0|SELECT * FROM orders FOR SHARE|
+true|0|SELECT * INTO copy FROM orders|
+true|0|SELECT id FROM orders ORDER BY set_config('k', 'v', false)|
+true|0|SELECT * FROM orders WHERE pg_advisory_lock(1) IS NULL|
+true|0|SELECT `id` FROM orders|
+true|0|SELECT * FROM orders; SELECT * FROM users|
+true|0|SELECT id FROM orders /* ignored */|

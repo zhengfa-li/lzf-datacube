@@ -1,7 +1,6 @@
 package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.entity.ConfigVersion;
@@ -11,6 +10,7 @@ import com.ndicsh.datax.api.mapper.ConfigVersionMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 
@@ -23,7 +23,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class VersionStoreTest {
-    private final ObjectMapper json = new ObjectMapper();
+    private final JsonMapper json = new JsonMapper();
     private final ConfigVersionMapper mapper = mock(ConfigVersionMapper.class);
     private final VersionStore store = new VersionStore(mapper, json);
     private final ArgumentCaptor<ConfigVersion> inserted = ArgumentCaptor.forClass(ConfigVersion.class);

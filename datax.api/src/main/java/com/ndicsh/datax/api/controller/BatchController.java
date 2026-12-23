@@ -4,7 +4,6 @@ import com.ndicsh.datax.api.dto.Result;
 import com.ndicsh.datax.api.service.BatchService;
 import com.ndicsh.datax.api.service.SchemaCheckService;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -15,9 +14,12 @@ import org.springframework.web.bind.annotation.RestController;
 /** 批量生成任务与单任务结构对比。 */
 @RestController
 @RequestMapping("/api/tasks")
-@RequiredArgsConstructor
 public class BatchController {
     private final BatchService batch;
+
+    public BatchController(BatchService batch) {
+        this.batch = batch;
+    }
 
     @PostMapping("/batch/preview")
     public Result<BatchService.Result> preview(@Valid @RequestBody BatchService.Input input) {

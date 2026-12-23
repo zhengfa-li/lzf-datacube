@@ -31,7 +31,7 @@ class PostgresWriterTest {
     void generatesQualifiedJdbcAddressAndQuotedIdentifiers() {
         Source target = postgres();
         assertEquals("jdbc:postgresql://127.0.0.1:5432/test?currentSchema=public&connectTimeout=5",
-                MetadataService.url(target));
+                JdbcConnections.url(target));
         assertEquals("\"order\"", MetadataService.quote(target, "order"));
         assertThrows(BusinessException.class, () -> MetadataService.quote(target, "orders.id"));
     }

@@ -3,8 +3,8 @@ package com.ndicsh.datax.api.service;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Node;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.entity.Workflow;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -15,10 +15,9 @@ import java.util.Map;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 对已保存定义逐节点做只读检查，不占用执行通道或写入实例。 */
-@Slf4j
 @Service
-@RequiredArgsConstructor
 public class WorkflowPreflight {
+    private static final Logger log = LoggerFactory.getLogger(WorkflowPreflight.class);
     private final WorkflowService workflows;
     private final WorkflowStore store;
     private final BackfillGuard backfills;
@@ -27,6 +26,19 @@ public class WorkflowPreflight {
     private final WorkflowUpstream upstream;
     private final SchemaCheckService schemas;
     private final QualityService quality;
+
+    public WorkflowPreflight(WorkflowService workflows, WorkflowStore store, BackfillGuard backfills,
+                             TaskService tasks, JobFactory jobs, WorkflowUpstream upstream,
+                             SchemaCheckService schemas, QualityService quality) {
+        this.workflows = workflows;
+        this.store = store;
+        this.backfills = backfills;
+        this.tasks = tasks;
+        this.jobs = jobs;
+        this.upstream = upstream;
+        this.schemas = schemas;
+        this.quality = quality;
+    }
 
     public record Report(LocalDate businessDate, List<String> errors, List<NodeCheck> nodes) {
     }
@@ -62,7 +74,7 @@ public class WorkflowPreflight {
             SyncTask task = tasks.find(id);
             require(task.getProjectId() == projectId, "同步任务不属于当前项目");
             if (tasks.busy(id)) {
-                errors.add("任务正在执行、等待重试或补数据");
+                errors.add("任务正在执行、等待重试、质量检测、补数据或结果待核对");
             }
             if (node.external() != null && names.containsKey(node.external().taskId())) {
                 String issue = upstream.issue(node, projectId, day);

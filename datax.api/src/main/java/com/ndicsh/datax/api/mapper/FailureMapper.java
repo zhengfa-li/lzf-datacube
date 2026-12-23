@@ -17,7 +17,7 @@ public interface FailureMapper {
                 SELECT 'TASK' AS object_type, task_id AS object_id, id AS run_id, task_name AS name,
                        status, message, start_time
                 FROM t_task_run
-                WHERE project_id = #{f.projectId} AND valid = 1 AND status = 'FAILED'
+                WHERE project_id = #{f.projectId} AND valid = 1 AND status IN ('FAILED', 'UNKNOWN')
                   AND start_time >= #{f.start} AND start_time < #{f.end}
                 UNION ALL
                 SELECT 'WORKFLOW', workflow_id, id, workflow_name, status, message, start_time

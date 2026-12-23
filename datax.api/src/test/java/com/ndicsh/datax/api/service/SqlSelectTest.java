@@ -2,15 +2,32 @@ package com.ndicsh.datax.api.service;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvFileSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SqlSelectTest {
+    @ParameterizedTest
+    @CsvFileSource(resources = "/sql-select.csv", delimiter = '|', quoteCharacter = '^')
+    void matchesWorkerContract(boolean postgres, int columns, String sql, String prepared) {
+        if (columns == 0) {
+            assertThatThrownBy(() -> SqlSelect.tables(sql, postgres)).isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> SqlSelect.prepare(sql, postgres, Map.of())).isInstanceOf(BusinessException.class);
+            return;
+        }
+        var flags = new HashMap<String, MetadataService.Column>();
+        var valid = new MetadataService.Column("valid", postgres ? "boolean" : "integer", false, false, "");
+        SqlSelect.tables(sql, postgres).forEach(table -> flags.put(table, valid));
+        assertThat(SqlSelect.prepare(sql, postgres, flags)).isEqualTo(prepared);
+    }
+
     @Test
     void listsPhysicalTablesOnceAndFiltersEachJoinInput() {
         String sql = "select a.id, b.name, c.id as parent_id from `orders` a "
@@ -49,20 +66,21 @@ class SqlSelectTest {
                 "FROM a INNER JOIN (SELECT * FROM `b` WHERE `valid` = 1) AS b ON a.id = b.a_id");
     }
 
+    @Test
+    void preservesNestedFiltersAndOrderedMysqlAggregates() {
+        String sql = "SELECT GROUP_CONCAT(DISTINCT TRIM(name) ORDER BY id SEPARATOR ':') AS labels, "
+                + "CAST(SUM(amount) AS DECIMAL(12,2)) AS amount FROM orders "
+                + "WHERE (active = TRUE OR id IN (1, 2)) AND kind IN ('A')";
+        assertThat(SqlSelect.prepare(sql, Set.of("orders")))
+                .contains("GROUP_CONCAT(DISTINCT", "ORDER BY id SEPARATOR ':'", "CAST(SUM(amount) AS DECIMAL")
+                .contains("FROM (SELECT * FROM `orders` WHERE `valid` = 1) AS orders")
+                .containsIgnoringCase("WHERE (active = TRUE OR id IN (1, 2)) AND kind IN ('A')");
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
-    @ValueSource(strings = {
-            "DELETE FROM t", "SELECT * FROM t; SELECT * FROM s", "SELECT * FROM t UNION SELECT * FROM s",
-            "SELECT * FROM other.t", "SELECT * FROM t JOIN x.s ON t.id=s.id",
-            "SELECT other.t.id FROM t", "SELECT other.t.* FROM t", "SELECT id FROM `订单`",
-            "SELECT * FROM t INTO OUTFILE 'test'", "SELECT * FROM t FOR UPDATE",
-            "SELECT * FROM t LOCK IN SHARE MODE", "SELECT @v FROM t", "SELECT id FROM t /* comment */",
-            "SELECT * FROM t WHERE id IN (SELECT id FROM s)", "SELECT load_file('a') FROM t",
-            "SELECT IFNULL(sleep(0), 1) FROM t", "SELECT x FROM t ORDER BY get_lock('a', 0)",
-            "SELECT * FROM t JOIN s ON s.a = benchmark(1, 2)", "SELECT other.custom_fn(t.id) FROM t",
-            "SELECT id FROM t GROUP BY id HAVING sum(sleep(0)) > 0", "SELECT * FROM (SELECT * FROM t) s"
-    })
-    void rejectsUnsupportedQueries(String sql) {
+    @ValueSource(strings = "SELECT * FROM (SELECT * FROM `orders` WHERE `valid` = 1) AS o")
+    void rejectsMissingInputAndUserSuppliedDerivedTables(String sql) {
         assertThatThrownBy(() -> SqlSelect.tables(sql)).isInstanceOf(BusinessException.class);
         assertThatThrownBy(() -> SqlSelect.prepare(sql, Set.of())).isInstanceOf(BusinessException.class);
     }

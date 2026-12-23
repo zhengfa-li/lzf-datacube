@@ -4,7 +4,6 @@ import com.ndicsh.datax.api.dto.Result;
 import com.ndicsh.datax.api.service.VersionService;
 import com.ndicsh.datax.api.service.VersionStore;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,9 +16,12 @@ import java.util.List;
 /** 配置版本查询、比较与恢复。 */
 @RestController
 @RequestMapping("/api/versions")
-@RequiredArgsConstructor
 public class VersionController {
     private final VersionService service;
+
+    public VersionController(VersionService service) {
+        this.service = service;
+    }
 
     @GetMapping
     public Result<List<VersionStore.Summary>> history(@RequestParam long projectId, @RequestParam String type,

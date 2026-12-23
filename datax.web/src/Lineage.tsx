@@ -164,16 +164,23 @@ function Detail({ graph, root, focus }: { graph: ReturnType<typeof buildLineage>
 
 export function Lineage({ assetId }: { assetId: number }) {
   const { assets, tasks, sources, navigate } = useWorkspace()
-  const graph = useMemo(() => buildLineage(assets, tasks, taskSources), [assets, tasks])
+  const graph = useMemo(() => buildLineage(assets, tasks, taskSources, sources), [assets, tasks, sources])
   const ordered = useMemo(() => [...graph.values()].sort((a, b) =>
     (b.upstream.size + b.downstream.size) - (a.upstream.size + a.downstream.size)
     || a.tableName.localeCompare(b.tableName)), [graph])
-  const [key, choose] = useState(() => ordered.find(t => t.asset?.id === assetId)?.key || '')
+  const [key, choose] = useState(() => ordered.find(t => t.assetIds.has(assetId))?.key || '')
   const [query, search] = useState('')
   const [source, setSource] = useState(0)
   const [history, setHistory] = useState<string[]>([])
-  const options = ordered.filter(t => (!source || t.sourceId === source) &&
-    matches(query, t.asset?.name, t.tableName, findName(sources, t.sourceId)))
+  const byId = useMemo(() => new Map(assets.map(a => [a.id, a])), [assets])
+  // 合并血缘节点后，查看结构仍使用用户选中的数据源账号。
+  const options = ordered.filter(t => !source || t.sourceIds.has(source)).map(t => {
+    const preferred = t.assetIds.has(assetId) ? byId.get(assetId) : undefined
+    const sourceId = source || preferred?.sourceId || t.sourceId
+    if (sourceId === t.sourceId) return t
+    const asset = [...t.assetIds].map(id => byId.get(id)).find(a => a?.sourceId === sourceId)
+    return { ...t, sourceId, asset }
+  }).filter(t => matches(query, t.asset?.name, t.tableName, findName(sources, t.sourceId)))
   const current = options.find(t => t.key === key) || options[0]
   function jump(key: string) {
     search('')

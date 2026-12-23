@@ -1,6 +1,42 @@
-import type { Column, Task } from './api'
+import type { Column, RunSummary, Task } from './api'
 
 const DAY_MS = 86_400_000
+export const scheduleLimit = 50
+
+/** 批量操作只针对当前结果中的任务，保留勾选时的版本，避免后台刷新覆盖用户核对过的配置。 */
+export function scheduleSelection(rows: Task[], selected: Task[], projectId: number) {
+  const visible = new Set(rows.map(row => row.id))
+  const targets = selected.filter(row => visible.has(row.id) && row.projectId === projectId)
+  const ids = new Set(targets.map(row => row.id))
+  const first = rows.slice(0, scheduleLimit)
+  const all = first.length > 0 && first.every(row => ids.has(row.id))
+  return { targets, ids, first, all }
+}
+
+export function copyName(name: string, tasks: Pick<Task, 'name'>[]) {
+  const names = new Set(tasks.map(task => task.name))
+  for (let i = 1; ; i++) {
+    const suffix = ' · 副本' + (i > 1 ? ' ' + i : '')
+    // 名称上限按 UTF-16 长度校验，截断时避免留下单独的高代理项。
+    const candidate = name.slice(0, 80 - suffix.length).replace(/[\uD800-\uDBFF]$/, '') + suffix
+    if (!names.has(candidate)) return candidate
+  }
+}
+
+export function retrySummary(run: Pick<RunSummary, 'attempt' | 'nextRetryTime' | 'status'>) {
+  const attempt = run.attempt || 1
+  if (run.status === 'RETRY_WAIT') {
+    const next = run.nextRetryTime?.replace('T', ' ').slice(0, 19)
+    return '第 ' + attempt + ' 次重试' + (next ? ' · ' + next : '')
+  }
+  return attempt > 1 ? '第 ' + attempt + ' 次执行' : ''
+}
+
+export function waitUntil(deadline: number, now = Date.now()) {
+  const time = new Date(deadline + 8 * 3_600_000).toISOString().slice(0, 19).replace('T', ' ')
+  const seconds = Math.ceil((deadline - now) / 1000)
+  return '等待至 ' + time + '（北京时间）' + (seconds > 0 ? ' · 剩余 ' + seconds + ' 秒' : ' · 已到期，等待调度检查')
+}
 // API 日期按东八区计算，避免浏览器时区和夏令时影响自然日。
 export function businessYesterday(now = Date.now()) {
   return new Date(now + 8 * 3_600_000 - DAY_MS).toISOString().slice(0, 10)

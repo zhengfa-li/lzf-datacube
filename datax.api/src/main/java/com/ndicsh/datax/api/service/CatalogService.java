@@ -24,7 +24,6 @@ import com.ndicsh.datax.api.mapper.SyncTaskMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.mapper.WorkflowMapper;
 import com.ndicsh.datax.api.mapper.WorkflowRunMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,7 +36,6 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 项目、数据源和目录维护，按项目串行校验关联关系。 */
 @Service
-@RequiredArgsConstructor
 public class CatalogService {
     private final TransactionTemplate transactions;
     private final ProjectMapper projects;
@@ -53,6 +51,27 @@ public class CatalogService {
     private final SecretStore secrets;
     private final MetadataService metadata;
     private final SourceImpactService sourceImpacts;
+
+    public CatalogService(TransactionTemplate transactions, ProjectMapper projects, BackfillMapper backfills,
+                          ResourceRecords records, SourceMapper sources, LayerMapper layers, AssetMapper assets,
+                          SyncTaskMapper tasks, TaskRunMapper runs, WorkflowMapper workflows,
+                          WorkflowRunMapper workflowRuns, SecretStore secrets, MetadataService metadata,
+                          SourceImpactService sourceImpacts) {
+        this.transactions = transactions;
+        this.projects = projects;
+        this.backfills = backfills;
+        this.records = records;
+        this.sources = sources;
+        this.layers = layers;
+        this.assets = assets;
+        this.tasks = tasks;
+        this.runs = runs;
+        this.workflows = workflows;
+        this.workflowRuns = workflowRuns;
+        this.secrets = secrets;
+        this.metadata = metadata;
+        this.sourceImpacts = sourceImpacts;
+    }
 
     static <T extends BaseEntity> T get(BaseMapper<T> mapper, long id) {
         T entity = mapper.selectById(id);

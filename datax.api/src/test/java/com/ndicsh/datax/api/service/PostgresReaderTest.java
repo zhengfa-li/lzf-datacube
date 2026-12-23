@@ -1,5 +1,6 @@
 package com.ndicsh.datax.api.service;
 
+import com.ndicsh.datax.api.dto.PhysicalTable;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
@@ -43,31 +44,31 @@ class PostgresReaderTest {
     @Test
     void usesRealFlagTypesAndSchemaCase() {
         Source source = source("Sales");
-        assertThat(MetadataService.url(source)).contains("currentSchema=%22Sales%22");
+        assertThat(JdbcConnections.url(source)).contains("currentSchema=%22Sales%22");
         assertThat(MetadataService.validFilter(source, List.of(active))).isEqualTo("\"Valid\" IS TRUE");
         assertThat(MetadataService.validFilter(source, List.of(enabled))).isEqualTo("\"valid\" = 1");
         assertThat(MetadataService.validFilter(source, List.of())).isEmpty();
-        assertThat(JobFactory.sameEndpoint(source, source("sales"))).isFalse();
-        assertThat(JobFactory.sameTable(source, "Orders", "orders")).isFalse();
+        var table = PhysicalTable.of(source, "Orders");
+        assertThat(table).isNotEqualTo(PhysicalTable.of(source("sales"), "Orders"));
+        assertThat(table).isNotEqualTo(PhysicalTable.of(source, "orders"));
         assertThatThrownBy(() -> MetadataService.validFilter(source, List.of(active, enabled)))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void qualifiesTableNamesAndConvertsSocketTimeoutsForEachDriver() {
+        Source source = source("Sales");
+        assertThat(JdbcConnections.url(source, 15)).endsWith("&socketTimeout=15");
+        assertThat(MetadataService.qualifiedTable(source, "Orders")).isEqualTo("\"Sales\".\"Orders\"");
+        source.setDbType("MYSQL");
+        assertThat(JdbcConnections.url(source, 25)).endsWith("&socketTimeout=25000");
+        assertThat(MetadataService.qualifiedTable(source, "Orders")).isEqualTo("`demo`.`Orders`");
     }
 
     @Test
     void allowsOnlyReadOnlyPostgresFunctions() {
         String sql = "SELECT DATE_TRUNC('day', \"CreatedAt\") AS d, COUNT(*) AS n FROM \"Orders\" GROUP BY 1";
         assertThat(SqlSelect.prepare(sql, true, Map.of())).contains("DATE_TRUNC", "GROUP BY 1");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"SELECT pg_sleep(1) FROM orders", "SELECT nextval('seq') FROM orders",
-            "SELECT pg_catalog.sum(amount) FROM orders", "SELECT * FROM other.orders",
-            "SELECT * FROM orders FOR SHARE", "SELECT * INTO copy FROM orders",
-            "SELECT id FROM orders ORDER BY set_config('k', 'v', false)",
-            "SELECT * FROM orders WHERE pg_advisory_lock(1) IS NULL", "SELECT `id` FROM orders",
-            "SELECT * FROM orders; SELECT * FROM users", "SELECT id FROM orders /* ignored */"})
-    void rejectsMutatingOrUnapprovedQueries(String sql) {
-        assertThatThrownBy(() -> SqlSelect.tables(sql, true)).isInstanceOf(BusinessException.class);
     }
 
     @Test

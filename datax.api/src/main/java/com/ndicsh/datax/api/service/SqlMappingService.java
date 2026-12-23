@@ -3,11 +3,11 @@ package com.ndicsh.datax.api.service;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.ndicsh.datax.api.dto.Inputs.Mapping;
 import com.ndicsh.datax.api.dto.Inputs.SqlInput;
+import com.ndicsh.datax.api.dto.PhysicalTable;
 import com.ndicsh.datax.api.dto.SqlIssue;
 import com.ndicsh.datax.api.entity.Source;
 import com.ndicsh.datax.api.entity.SyncTask;
 import com.ndicsh.datax.api.service.MetadataService.Column;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -26,11 +26,15 @@ import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 预检、保存和派发共用同一套映射规则。DataX 按结果列位置写入，不按目标表的物理顺序写入。 */
 @Service
-@RequiredArgsConstructor
 public class SqlMappingService {
     private static final int MAX_REASON_LENGTH = 400;
     private final CatalogService catalog;
     private final MetadataService metadata;
+
+    public SqlMappingService(CatalogService catalog, MetadataService metadata) {
+        this.catalog = catalog;
+        this.metadata = metadata;
+    }
 
     public record Inspection(List<String> sourceTables, List<Column> columns, List<Mapping> mappings,
                              List<SqlIssue> issues) {
@@ -107,9 +111,8 @@ public class SqlMappingService {
 
     private Analysis analyze(Source source, Source target, Prepared prepared, String targetTable,
                              String mode, List<Mapping> mappings, SchemaCheckService.Watch watch) {
-        require(!JobFactory.sameEndpoint(source, target)
-                        || prepared.tables().stream()
-                        .noneMatch(table -> JobFactory.sameTable(source, table, targetTable)),
+        var destination = PhysicalTable.of(target, targetTable);
+        require(prepared.tables().stream().noneMatch(table -> destination.equals(PhysicalTable.of(source, table))),
                 "结果表不能同时作为来源表");
         List<Column> targets = metadata.columns(target, targetTable);
         if (watch != null) {

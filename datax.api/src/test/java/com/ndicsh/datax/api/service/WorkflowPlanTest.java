@@ -1,12 +1,12 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Edge;
 import com.ndicsh.datax.api.dto.WorkflowGraph.External;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Node;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -69,12 +69,12 @@ class WorkflowPlanTest {
     }
 
     @Test
-    void oldExternalRulesDefaultToImmediateChecksAndFractionalMinutesAreRejected() throws JsonProcessingException {
-        var json = new ObjectMapper();
+    void oldExternalRulesDefaultToImmediateChecksAndFractionalMinutesAreRejected() {
+        var json = new JsonMapper();
         String legacy = "{\"taskId\":4,\"policy\":\"SAME_DAY\",\"block\":true}";
         assertEquals(new External(4L, "SAME_DAY", null, true, 0), json.readValue(legacy, External.class));
         String invalid = legacy.replace("}", ",\"waitMinutes\":0.5}");
-        assertThrows(JsonProcessingException.class, () -> json.readValue(invalid, External.class));
+        assertThrows(JacksonException.class, () -> json.readValue(invalid, External.class));
     }
 
     @Test

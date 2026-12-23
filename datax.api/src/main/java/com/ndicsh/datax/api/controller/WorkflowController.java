@@ -8,7 +8,6 @@ import com.ndicsh.datax.api.entity.WorkflowRun;
 import com.ndicsh.datax.api.service.WorkflowPreflight;
 import com.ndicsh.datax.api.service.WorkflowService;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,10 +25,14 @@ import static com.ndicsh.datax.api.dto.Result.ok;
 /** 管理工作流定义、运行和历史快照。 */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class WorkflowController {
     private final WorkflowService service;
     private final WorkflowPreflight preflight;
+
+    public WorkflowController(WorkflowService service, WorkflowPreflight preflight) {
+        this.service = service;
+        this.preflight = preflight;
+    }
 
     @GetMapping("/workflows")
     public Result<List<Workflow>> list(@RequestParam long projectId) {

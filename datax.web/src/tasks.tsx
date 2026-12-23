@@ -1,18 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, Braces, CircleStop, Clock, CodeXml, Columns2, Database, Ellipsis, Play, Plus, TriangleAlert, X } from 'lucide-react'
-import { dbLabel, request, running, tablePath, tables, taskSources, useQuery, type Column, type Mapping, type Run, type Task } from './api'
+import { ArrowRight, Braces, CircleStop, Clock, CodeXml, Columns2, Copy, Database, Ellipsis, Play, Plus, TriangleAlert, X } from 'lucide-react'
+import { checkingQuality, dbLabel, occupied, request, running, tablePath, tables, taskSources, useQuery, type Column, type Mapping, type Run, type Task } from './api'
 import { count, date, estimatedWrites, findName, matches, useWorkspace, type Panel } from './workspace'
 import { Delete, Empty, ErrorBox, Field, Grid, Loading, Modal, SearchBox, SourceSelect, Status, TableSelect, statusLabel } from './ui'
 import { SqlEditor, SqlSource, SqlWarnings, useSqlMapping } from './sql'
 import { sqlIssueSummary } from './sqlIssues'
 import { mappingIssues, sameName, validWatermark } from './taskMapping'
-import { changedRange, type CursorChoice } from './watermark'
+import { changedRange, watermarkUpdate, type CursorChoice } from './watermark'
 import { WatermarkChoice } from './WatermarkChoice'
-import { businessYesterday, canBackfill, integerType, singleIntegerKey, timeType, timeValue, validTime } from './taskSchedule'
+import { businessYesterday, canBackfill, copyName, integerType, retrySummary, singleIntegerKey, timeType, timeValue, validTime } from './taskSchedule'
+import { CronFields } from './CronFields'
+import { useTaskSchedules } from './TaskSchedules'
 import { BackfillButton, RunInfo } from './Schedule'
 import { SchemaButton } from './batchSchema'
 import { QualityButton, RecheckButton } from './Quality'
-import { qualityLabels } from './qualityRules'
+import { qualityLabel } from './qualityRules'
 import { VersionButton } from './Versions'
 import { BatchButton } from './batch'
 import { HistoryDate, HistoryPager, HistorySearch, useHistory } from './History'
@@ -74,11 +76,6 @@ function Mappings({ left, right, value, change }:
   </>
 }
 
-const presets = [
-  ['0 0 * * * *', '每小时整点'],
-  ['0 0 2 * * *', '每天 02:00'],
-  ['0 0 2 * * MON', '每周一 02:00'],
-]
 function postgresUpdateError(columns: Column[], mappings: Mapping[]) {
   const keys = columns.filter(c => c.primaryKey)
   if (!keys.length) return 'PostgreSQL 目标表没有主键，请选择追加写入。'
@@ -90,44 +87,47 @@ function postgresUpdateError(columns: Column[], mappings: Mapping[]) {
 }
 
 export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }> }) {
-  const { sources, projectId, show, refresh, notify } = useWorkspace()
-  const { item, asset } = panel
+  const { sources, tasks, projectId, show, refresh, notify } = useWorkspace()
+  const { item, copy, asset } = panel
+  const template = item ?? copy
   const [receipt, setReceipt] = useState<Task>()
-  const [mappingMode, setMappingMode] = useState<Task['mappingMode']>(item?.mappingMode ?? 'FIELD')
+  const [mappingMode, setMappingMode] = useState<Task['mappingMode']>(template?.mappingMode ?? 'FIELD')
   const sql = mappingMode === 'SQL'
-  const [name, setName] = useState(item?.name ?? '')
-  const [description, setDescription] = useState(item?.description ?? '')
+  const [name, setName] = useState(() => copy ? copyName(copy.name, tasks) : item?.name ?? '')
+  const [description, setDescription] = useState(template?.description ?? '')
   const targetAsset = 'asTarget' in panel && panel.asTarget === true ? asset : undefined
   const readerAsset = targetAsset ? undefined : asset
-  const [sourceId, setSource] = useState(item?.sourceId ?? readerAsset?.sourceId ?? 0)
-  const [sourceTable, setSourceTable] = useState(item?.mappingMode === 'SQL' ? '' : item?.sourceTable ?? readerAsset?.tableName ?? '')
-  const [browseTable, browse] = useState((item && taskSources(item)[0]) || readerAsset?.tableName || '')
-  const [targetId, setTarget] = useState(item?.targetId ?? targetAsset?.sourceId ?? 0)
-  const [targetTable, setTargetTable] = useState(item?.targetTable ?? targetAsset?.tableName ?? '')
-  const [syncMode, setSyncMode] = useState<Task['syncMode']>(item?.syncMode ?? 'FULL')
-  const [writeMode, setWriteMode] = useState<Task['writeMode']>(item?.writeMode ?? 'update')
-  const [watermarkColumn, setColumn] = useState(item?.watermarkColumn ?? '')
-  const [watermark, setWatermark] = useState(item?.watermark ?? '0')
+  const [sourceId, setSource] = useState(template?.sourceId ?? readerAsset?.sourceId ?? 0)
+  const [sourceTable, setSourceTable] = useState(template?.mappingMode === 'SQL' ? '' : template?.sourceTable ?? readerAsset?.tableName ?? '')
+  const [browseTable, browse] = useState((template && taskSources(template)[0]) || readerAsset?.tableName || '')
+  const [targetId, setTarget] = useState(template?.targetId ?? targetAsset?.sourceId ?? 0)
+  const [targetTable, setTargetTable] = useState(template?.targetTable ?? targetAsset?.tableName ?? '')
+  const [syncMode, setSyncMode] = useState<Task['syncMode']>(template?.syncMode ?? 'FULL')
+  const [writeMode, setWriteMode] = useState<Task['writeMode']>(template?.writeMode ?? 'update')
+  const [watermarkColumn, setColumn] = useState(template?.watermarkColumn ?? '')
+  const [editedStart, setWatermark] = useState<string>()
   const [choice, choose] = useState<CursorChoice>()
-  const [channel, setChannel] = useState(item?.channel ?? 1)
-  const [splitPk, setSplitPk] = useState(item?.splitPk ?? '')
-  const [timeoutSeconds, setTimeoutSeconds] = useState(item?.timeoutSeconds ?? 3600)
-  const [retryCount, setRetryCount] = useState(item?.retryCount ?? 0)
-  const [retryIntervalSeconds, setRetryInterval] = useState(item?.retryIntervalSeconds ?? 60)
-  const [delayMinutes, setDelayMinutes] = useState(item?.delayMinutes ?? 0)
-  const [lookbackMinutes, setLookbackMinutes] = useState(item?.lookbackMinutes ?? 0)
+  const [channel, setChannel] = useState(template?.channel ?? 1)
+  const [splitPk, setSplitPk] = useState(template?.splitPk ?? '')
+  const [timeoutSeconds, setTimeoutSeconds] = useState(template?.timeoutSeconds ?? 3600)
+  const [retryCount, setRetryCount] = useState(template?.retryCount ?? 0)
+  const [retryIntervalSeconds, setRetryInterval] = useState(template?.retryIntervalSeconds ?? 60)
+  const [delayMinutes, setDelayMinutes] = useState(template?.delayMinutes ?? 0)
+  const [lookbackMinutes, setLookbackMinutes] = useState(template?.lookbackMinutes ?? 0)
   const [cron, setCron] = useState(item?.cron ?? '')
-  const [enabled, enable] = useState(item?.enabled ?? true)
-  const [pairs, setPairs] = useState<Mapping[] | undefined>(item?.mappingMode === 'SQL' ? undefined : item?.mappings)
-  const sqlModel = useSqlMapping(sql, item, { projectId, sourceId, targetId, targetTable, writeMode })
+  const [enabled, enable] = useState(item?.enabled ?? !copy)
+  const [pairs, setPairs] = useState<Mapping[] | undefined>(template?.mappingMode === 'SQL' ? undefined : template?.mappings)
+  const sqlModel = useSqlMapping(sql, template, { projectId, sourceId, targetId, targetTable, writeMode })
   const left = useQuery<Column[]>(sql ? '' : tablePath(sourceId, sourceTable))
   const right = useQuery<Column[]>(tablePath(targetId, targetTable))
   const columns = left.data || []
-  const splitKey = singleIntegerKey(columns, sources.find(s => s.id === sourceId)?.dbType === 'POSTGRESQL')
+  const source = sources.find(s => s.id === sourceId)
+  const target = sources.find(s => s.id === targetId)
+  const splitKey = singleIntegerKey(columns, source?.dbType === 'POSTGRESQL')
   const targets = right.data || []
   const validTables = columns.length > 0 && targets.length > 0
   const mappings = sql ? sqlModel.mappings : pairs ?? sameName(columns, targets)
-  const postgres = sources.find(s => s.id === targetId)?.dbType === 'POSTGRESQL'
+  const postgres = target?.dbType === 'POSTGRESQL'
   const upsertError = !sql && postgres && writeMode === 'update' && validTables ? postgresUpdateError(targets, mappings) : ''
   const writeHint = writeMode === 'insert' ? '直接插入，重复键可能导致失败。' : postgres
     ? '按主键更新。必须映射全部目标主键和至少一个非主键字段。'
@@ -138,6 +138,8 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
   const dateOnly = timed && watermarkColumns.some(c => c.name === watermarkColumn && /^date$/i.test(c.type))
   const range = { sourceId, sourceTable, targetId, targetTable, syncMode, watermarkColumn }
   const review = item && incremental && watermarkColumn && changedRange(item, range)
+  const watermark = editedStart ?? (copy ? '' : item?.syncMode === syncMode ? item.watermark : timed ? businessYesterday() + ' 00:00:00' : '0')
+  const update = incremental ? watermarkUpdate(item, editedStart, review ? choice : undefined) : {}
   const keys = targets.filter(c => c.primaryKey)
   const needsKey = !keys.length || keys.some(c => !mappings.some(m => m.target === c.name))
   const retryDisabled = writeMode !== 'update' || (!!targets.length && needsKey)
@@ -145,8 +147,8 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
     choose(undefined)
     setSyncMode(mode)
     if (mode === 'TIME') setWriteMode('update')
-    setColumn(mode === item?.syncMode ? item.watermarkColumn : '')
-    setWatermark(mode === item?.syncMode ? item.watermark : mode === 'TIME' ? businessYesterday() + ' 00:00:00' : '0')
+    setColumn(mode === template?.syncMode ? template.watermarkColumn : '')
+    setWatermark(undefined)
   }
   function changeSource(id: number, table: string) {
     choose(undefined)
@@ -155,13 +157,14 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
     setSplitPk('')
     browse(table)
     setColumn('')
-    setWatermark(syncMode === 'TIME' ? businessYesterday() + ' 00:00:00' : '0')
+    setWatermark(undefined)
     setPairs(undefined)
   }
   async function submit() {
     if (!name.trim()) throw new Error('请填写任务名称')
     if (!sql) {
-      if (sourceId === targetId && sourceTable.toLowerCase() === targetTable.toLowerCase()) {
+      const sameDatabase = sourceId === targetId || (source?.endpointKey && source.endpointKey === target?.endpointKey)
+      if (sameDatabase && (postgres ? sourceTable === targetTable : sourceTable.toLowerCase() === targetTable.toLowerCase())) {
         throw new Error('来源表与目标表不能相同')
       }
       if (!mappings.length) throw new Error('请添加至少一对字段映射')
@@ -187,8 +190,7 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
       sourceTable: sql ? '' : sourceTable, targetId, targetTable,
       mappingMode, querySql: sql ? sqlModel.query.trim() : '', syncMode: sql ? 'FULL' : syncMode, writeMode,
       watermarkColumn: incremental ? watermarkColumn : '', watermark: incremental ? start : '0',
-      watermarkAction: review ? choice?.watermarkAction : undefined,
-      expectedWatermark: item?.syncMode === 'INCREMENTAL' || item?.syncMode === 'TIME' ? item.watermark : undefined,
+      ...update,
       retryCount, retryIntervalSeconds: retryCount ? retryIntervalSeconds : 60,
       delayMinutes: timed && !dateOnly ? delayMinutes : 0,
       lookbackMinutes: timed && !dateOnly ? lookbackMinutes : 0,
@@ -207,9 +209,11 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
     <p className="confirm-copy">「{receipt.name}」已保存至同步任务列表。</p>
     <SqlWarnings result={receipt} saved />
   </Modal>
-  return <Modal size="wide" title={item ? '编辑同步任务' : '新建同步任务'} submit={submit}
+  return <Modal size="wide" title={item ? '编辑同步任务' : copy ? '复制同步任务' : '新建同步任务'} submit={submit}
     actions={item && <VersionButton task={item} baseline={item.configVersion} />}
     disabled={sql ? !sqlModel.ready || sqlModel.busy : !validTables}>
+    {copy && <p className="note">复制自「{copy.name}」，调度默认关闭。请核对目标表。质量规则、运行记录和工作流关系不会复制。
+      {incremental && '请重新填写增量起点，副本不会沿用原位点。'}</p>}
     <div className="task-basics">
       <Field title="任务名称" required><input required value={name} onChange={e => setName(e.target.value)} maxLength={80} placeholder="输入同步任务名称" /></Field>
       <div className="field"><span>映射方式</span>
@@ -240,6 +244,10 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
       <Mappings left={columns} right={targets} value={mappings} change={setPairs} /> :
       <p className="note">选择来源表和目标表后，系统将按同名字段匹配，也可手动调整。</p>}
     <h3 className="section-label">同步配置</h3>
+    <p className="note">{sql ? '按查询结果写入。' : syncMode === 'FULL' ? '每次读取全部有效记录。'
+      : timed ? '按时间窗口读取，迟到数据可通过回看补齐。' : '只读取位点之后的新记录，旧记录的修改不会自动同步。'}
+      来源表存在 valid 字段时仅同步有效记录。同步不会清空目标表或删除目标端缺失的记录。
+      {writeMode === 'insert' && '重复运行可能重复写入。'}</p>
     <div className="form-grid">
       <Field title="读取方式" hint={sql ? 'SQL 映射按查询结果全量读取。' : undefined}>
         <select disabled={sql} value={sql ? 'FULL' : syncMode} onChange={e => changeMode(e.target.value as Task['syncMode'])}>
@@ -256,7 +264,8 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
           <ColumnSelect side="增量字段" columns={watermarkColumns} value={watermarkColumn} change={column => {
             choose(undefined)
             setColumn(column)
-            if (timed && watermark && watermarkColumns.some(c => c.name === column && /^date$/i.test(c.type))) {
+            if (item && item.syncMode !== 'FULL') setWatermark(undefined)
+            else if (timed && watermark && watermarkColumns.some(c => c.name === column && /^date$/i.test(c.type))) {
               setWatermark(watermark.slice(0, 10) + ' 00:00:00')
             }
           }} />
@@ -271,6 +280,9 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
         </Field> : <Field title="增量起点" required hint="填写 1 至 20 位整数。读取大于此值的记录，成功后自动推进。">
           <input required value={watermark} onChange={e => setWatermark(e.target.value)} />
         </Field>}
+        {!review && 'watermarkAction' in update && <div className="note full">
+          保存后将重置当前位点 {item?.watermark}，可能重复写入或跳过数据。请核对起点。
+        </div>}
       </>}
       {timed && !dateOnly && <>
         <Field title="延迟（分钟）" hint="从当前时间减去延迟，作为本次截止时间。0 表示不延迟。">
@@ -297,7 +309,7 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
           onChange={e => setChannel(Number(e.target.value))} />
       </Field>
       <Field title="超时（秒）"><input type="number" required min={30} max={86400} value={timeoutSeconds || ''} onChange={e => setTimeoutSeconds(Number(e.target.value))} /></Field>
-      <Field title="失败重试" hint={retryDisabled ? '开启重试需使用插入或更新，并映射全部目标主键。' : '失败后按间隔自动重试，最多 3 次。'}>
+      <Field title="失败重试" hint={retryDisabled ? '开启重试需使用插入或更新，并映射全部目标主键。' : '仅临时故障自动重试，沿用原业务日期和读取窗口，等待时仍占用目标表。'}>
         <select value={retryCount} onChange={e => setRetryCount(Number(e.target.value))}>
           <option value={0}>不重试</option>
           {[1, 2, 3].map(n => <option key={n} value={n} disabled={retryDisabled}>重试 {n} 次</option>)}
@@ -309,13 +321,7 @@ export function TaskEditor({ panel }: { panel: Extract<Panel, { kind: 'tasks' }>
     </div>
     <h3 className="section-label">运行计划</h3>
     <div className="form-grid">
-      <Field title="Cron 表达式" hint="秒 分 时 日 月 星期，留空时仅手动运行">
-        <input value={cron} onChange={e => setCron(e.target.value)} placeholder="例如 0 0 2 * * *" maxLength={100} /></Field>
-      <Field title="常用计划"><select value={presets.some(([c]) => c === cron) ? cron : cron ? 'custom' : ''}
-        onChange={e => setCron(e.target.value)}>
-        <option value="">仅手动运行</option>{presets.map(([c, label]) => <option value={c} key={c}>{label}</option>)}
-        {cron && <option value="custom" disabled>自定义</option>}</select></Field>
-      {cron.trim() && <label className="check full"><input type="checkbox" checked={enabled} onChange={e => enable(e.target.checked)} />启用定时调度</label>}
+      <CronFields cron={cron} setCron={setCron} enabled={enabled} enable={enable} />
       <Field title="说明" wide><textarea rows={2} value={description} onChange={e => setDescription(e.target.value)} maxLength={500} placeholder="选填" /></Field>
     </div>
   </Modal>
@@ -340,18 +346,6 @@ function useStart() {
     },
   })
 }
-function useCancel() {
-  const { show, refresh } = useWorkspace()
-  return (run: Run) => show({
-    kind: 'confirm', title: '停止运行', label: '确认停止', danger: true,
-    message: '确认停止「' + run.taskName + '」的本次运行？已写入的数据不会自动回滚。',
-    action: async () => {
-      await request('/runs/' + run.id + '/cancellation', 'PUT')
-      refresh()
-      show({ kind: 'log', id: run.id })
-    },
-  })
-}
 
 function TaskMenu({ task, locked }: { task: Task, locked: boolean }) {
   const { show, navigate } = useWorkspace()
@@ -364,10 +358,11 @@ function TaskMenu({ task, locked }: { task: Task, locked: boolean }) {
         const box = menu.current
         if (!box) return
         box.style.left = Math.max(6, Math.min(window.innerWidth - 158, rect.right - 150)) + 'px'
-        box.style.top = (window.innerHeight - rect.bottom > 224 ? rect.bottom + 4 : Math.max(6, rect.top - 218)) + 'px'
+        box.style.top = (window.innerHeight - rect.bottom > 260 ? rect.bottom + 4 : Math.max(6, rect.top - 254)) + 'px'
       }}><Ellipsis size={17} /></button>
     <div id={id} ref={menu} popover="auto" className="schedule-menu" onClick={() => menu.current?.hidePopover()}>
       <button className="link" onClick={() => navigate('runs', task.id)}><Clock size={15} />运行记录</button>
+      <button className="link" onClick={() => show({ kind: 'tasks', copy: task })}><Copy size={15} />复制任务</button>
       <button className="link" onClick={() => show({ kind: 'job', task })}><Braces size={16} />查看任务 JSON</button>
       <QualityButton task={task} />
       <VersionButton task={task} locked={locked} />
@@ -385,6 +380,7 @@ export function Tasks() {
   const [mapping, setMapping] = useState('')
   const rows = tasks.filter(t => (!mode || t.syncMode === mode) && (!mapping || (t.mappingMode || 'FIELD') === mapping)
     && matches(query, t.name, ...taskSources(t), t.targetTable, t.description))
+  const schedule = useTaskSchedules(rows)
   const start = useStart()
   return <section className="card schedule-list schedule-task-list">
     <div className="toolbar">
@@ -398,12 +394,15 @@ export function Tasks() {
       </select>
       <BatchButton /><span className="total">{rows.length} 个任务</span>
     </div>
+    {schedule.toolbar}
     <Grid headers={['任务名称', '来源 → 目标', '读写方式', '调度计划', '最近运行', '操作']}
       empty={!rows.length && <Empty>{tasks.length ? '没有符合条件的任务' : '新建同步任务后，在这里配置调度并运行。'}</Empty>}>
       {rows.map(t => {
         const last = latestByTask.get(t.id)
+        const locked = !latestRunsReady || (!!last && occupied(last))
         return <tr key={t.id}>
-          <td><button className="link name" onClick={() => show({ kind: 'tasks', item: t })}>{t.name}</button>
+          <td><div className="task-check">{schedule.checkbox(t)}
+            <button className="link name" onClick={() => show({ kind: 'tasks', item: t })}>{t.name}</button></div>
             {t.mappingMode === 'SQL' && <span className="badge tint-2">SQL 映射</span>}
             {!!t.warnings?.length && <button className="sql-warning-link" onClick={() => show({ kind: 'tasks', item: t })}
               data-level={t.issues?.[0]?.level} title={t.warnings.join('\n')}><TriangleAlert size={13} />{sqlIssueSummary(t)}</button>}
@@ -414,15 +413,18 @@ export function Tasks() {
             {t.retryCount > 0 && <small className="sub">失败重试 {t.retryCount} 次 · 间隔 {t.retryIntervalSeconds} 秒</small>}</td>
           <td>{t.cron ? <><code>{t.cron}</code><small className="sub">{t.enabled ?
             t.nextRunTime ? '下次 ' + date(t.nextRunTime) : '已启用' : '已暂停'}</small></> : '手动'}</td>
-          <td>{!latestRunsReady ? '状态未知' : last ? <button className="link" onClick={() => show({ kind: 'log', id: last.id })}>
-            <Status run={last} /></button> : '—'}</td>
+          <td>{!latestRunsReady ? '状态未知' : last ? <>
+            <button className="link" onClick={() => show({ kind: 'log', id: last.id })}><Status run={last} /></button>
+            {last.qualityPending && <small className="sub">质量检测中</small>}
+            {retrySummary(last) && <small className="sub">{retrySummary(last)}</small>}
+          </> : '—'}</td>
           <td><div className="actions">
-            <button className="link" disabled={!latestRunsReady || (last && running(last))} onClick={() => start(t)}>
+            <button className="link" disabled={locked} onClick={() => start(t)}>
               <Play size={13} />运行</button>
             <button className="link" onClick={() => show({ kind: 'tasks', item: t })}>编辑</button>
-            <BackfillButton task={t} locked={!latestRunsReady || (last && running(last))} />
+            <BackfillButton task={t} locked={locked} />
             <SchemaButton task={t} />
-            <TaskMenu task={t} locked={!latestRunsReady || (!!last && running(last))} />
+            <TaskMenu task={t} locked={locked} />
           </div></td>
         </tr>
       })}
@@ -438,27 +440,52 @@ export function Job({ task }: { task: Task }) {
   </Modal>
 }
 
-const triggerLabels = { CRON: '定时', WORKFLOW: '工作流', MANUAL: '手动', BACKFILL: '补数据' }
+export const triggerLabels = { CRON: '定时', WORKFLOW: '工作流', MANUAL: '手动', BACKFILL: '补数据' }
 
-function OriginalDay({ task, run }: { task: Task, run: Run }) {
-  if (!run.businessDate || !canBackfill(task) || running(run)) return null
-  return <BackfillButton task={task} preset={{ from: run.businessDate, to: run.businessDate, label: '按原日补跑' }} />
+function RunActions({ run, reload }: { run: Run, reload?: () => void }) {
+  const { tasks, show, refresh } = useWorkspace()
+  const start = useStart()
+  const task = tasks.find(item => item.id === run.taskId)
+  if (!task || checkingQuality(run)) return null
+  const unknown = run.status === 'UNKNOWN'
+  if (unknown || (running(run) && !run.backfillId)) {
+    const title = unknown ? '确认已停止' : '停止运行'
+    const confirm = () => show({
+      kind: 'confirm', title, label: unknown ? '已核对，标记失败' : '确认停止', danger: true,
+      message: unknown
+        ? '请先确认「' + run.taskName + '」实例 #' + run.id + ' 的 DataX 进程已停止，并核对目标表写入情况。' +
+          '此操作不会终止进程，只将本次运行标记为失败并释放占用，不回滚数据，也不改变位点。'
+        : '确认停止「' + run.taskName + '」的本次运行？已写入的数据不会自动回滚。',
+      action: async () => {
+        const path = '/runs/' + run.id
+        if (unknown) await request(path + '/confirm-stopped', 'POST')
+        else await request(path + '/cancellation', 'PUT')
+        refresh()
+        show({ kind: 'log', id: run.id })
+      },
+    })
+    return <button type="button" className={reload ? 'danger' : 'link danger'} onClick={confirm}>
+      {reload && (unknown ? <TriangleAlert size={15} /> : <CircleStop size={15} />)}{title}</button>
+  }
+  return <>
+    <RecheckButton run={run} reload={reload} />
+    {!run.backfillId && <button type="button" className={reload ? 'primary' : 'link'} onClick={() => start(task, run)}>
+      {reload && <Play size={15} />}按当前配置运行</button>}
+    {!running(run) && run.businessDate && canBackfill(task) &&
+      <BackfillButton task={task} preset={{ from: run.businessDate, to: run.businessDate, label: '按原日补跑' }} />}
+    {!reload && run.triggerType === 'BACKFILL' && <BackfillButton task={task} />}
+  </>
 }
 
 export function RunTable({ rows, compact = false }: { rows: Run[], compact?: boolean }) {
-  const { tasks, show } = useWorkspace()
-  const start = useStart()
-  const cancel = useCancel()
+  const { show } = useWorkspace()
   return <Grid headers={['任务名称', '状态', '触发方式', '开始时间', ...(compact ? [] : ['结束时间', '读取']), '估算写入', ...(compact ? [] : ['错误']), '操作']}
     empty={!rows.length && <Empty>暂无运行记录</Empty>}>
-    {rows.map(r => {
-      const t = tasks.find(item => item.id === r.taskId)
-      return <tr key={r.id}>
+    {rows.map(r => <tr key={r.id}>
         <td><strong>{r.taskName}</strong>{!compact && <small className="sub">#{r.id}</small>}</td>
         <td><Status run={r} />
-          {!compact && r.qualityStatus && <small className="sub">{qualityLabels[r.qualityStatus]}</small>}
-          {!compact && r.attempt > 1 && <small className="sub">第 {r.attempt} 次执行</small>}
-          {r.status === 'RETRY_WAIT' && r.nextRetryTime && <small className="sub">下次 {date(r.nextRetryTime)}</small>}</td>
+          {!compact && qualityLabel(r) && <small className="sub">{qualityLabel(r)}</small>}
+          {retrySummary(r) && <small className="sub">{retrySummary(r)}</small>}</td>
         <td>{triggerLabels[r.triggerType] ?? r.triggerType}
           {r.backfillId && <small className="sub">补数据 #{r.backfillId}</small>}
           {!compact && r.businessDate && <small className="sub">业务日期 {r.businessDate}</small>}
@@ -467,14 +494,9 @@ export function RunTable({ rows, compact = false }: { rows: Run[], compact?: boo
         <td>{estimatedWrites(r)}</td>{!compact && <td>{count(r.errorCount)}</td>}
         <td><div className="actions">
           <button className="link" onClick={() => show({ kind: 'log', id: r.id })}>查看日志</button>
-          {!compact && t && <RecheckButton run={r} />}
-          {!compact && !r.backfillId && (running(r) ? <button className="link danger" onClick={() => cancel(r)}>停止</button> :
-            t && <button className="link" onClick={() => start(t, r)}>按当前配置运行</button>)}
-          {!compact && t && <OriginalDay task={t} run={r} />}
-          {!compact && r.triggerType === 'BACKFILL' && t && <BackfillButton task={t} />}
+          {!compact && <RunActions run={r} />}
         </div></td>
-      </tr>
-    })}
+      </tr>)}
   </Grid>
 }
 export function Runs({ filter, version }: { filter: number, version: number }) {
@@ -505,34 +527,27 @@ export function Runs({ filter, version }: { filter: number, version: number }) {
 }
 
 export function RunLog({ id }: { id: number }) {
-  const { tasks, refresh } = useWorkspace()
+  const { refresh } = useWorkspace()
   const [finishedId, setFinishedId] = useState<number>()
   const done = finishedId === id
   const detail = useQuery<Run>('/runs/' + id, 0, done ? undefined : 2500)
   const r = detail.data
-  const start = useStart()
-  const cancel = useCancel()
-  const task = tasks.find(t => t.id === r?.taskId)
   useEffect(() => {
-    if (r && r.id === id && !running(r) && r.qualityStatus !== 'PENDING' && !done) {
+    if (r && r.id === id && !occupied(r) && !done) {
       setFinishedId(id)
       refresh()
     }
   }, [r, id, done, refresh])
-  return <Modal title={'运行日志 · #' + id} size="wide" actions={r && <>
-    {task && <RecheckButton run={r} reload={detail.reload} />}
-    {task && <OriginalDay task={task} run={r} />}
-    {!r.backfillId && (running(r)
-      ? <button type="button" className="danger" onClick={() => cancel(r)}><CircleStop size={15} />停止运行</button>
-      : task && <button type="button" className="primary" onClick={() => start(task, r)}><Play size={15} />按当前配置运行</button>)}
-  </>}>
+  return <Modal title={'运行日志 · #' + id} size="wide" actions={r && <RunActions run={r} reload={detail.reload} />}>
     {detail.loading && <Loading />}
     <ErrorBox message={detail.error} retry={detail.reload} />
     {r && <>
       <div className="toolbar plain"><h3>{r.taskName}</h3><Status run={r} /><small>{triggerLabels[r.triggerType]}触发</small>
-        {r.qualityStatus && <small>{qualityLabels[r.qualityStatus]}</small>}
+        {qualityLabel(r) && <small>{qualityLabel(r)}</small>}
         <span className="total">{date(r.startTime || r.addedTime)} 至 {r.endTime ? date(r.endTime) : '—'}</span></div>
       <RunInfo run={r} />
+      {r.status === 'RETRY_WAIT' && <p className="note">等待自动重试，仍占用目标表。重试沿用当前实例的业务日期和读取窗口。</p>}
+      {r.status === 'UNKNOWN' && <p className="alert">请先确认 DataX 进程已停止并核对目标数据。核对前请勿重跑。</p>}
       <div className="run-stats"><span>读取 <b>{count(r.readCount)}</b></span><span>估算写入 <b>{estimatedWrites(r)}</b></span>
         <span>错误 <b>{count(r.errorCount)}</b></span></div>
       {r.message && <p className={r.status === 'FAILED' ? 'alert' : 'note'}>{r.message}</p>}

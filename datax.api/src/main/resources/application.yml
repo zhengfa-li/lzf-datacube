@@ -1,6 +1,14 @@
 server:
   address: 127.0.0.1
   port: ${API_PORT:8090}
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        name: DATAX_SESSION
+        http-only: true
+        same-site: lax
+      tracking-modes: cookie
 spring:
   application:
     name: datax.api
@@ -25,5 +33,9 @@ mybatis-plus:
   global-config:
     banner: false
 datax:
+  admin:
+    username: ${DATAX_ADMIN_USER:admin}
+    password: ${DATAX_ADMIN_PASSWORD:admin}
+  parallelism: ${DATAX_PARALLELISM:2}
   worker: ${DATAX_WORKER_URL:http://127.0.0.1:8091}
   key-file: ${DATAX_KEY_FILE:.runtime/source.key}

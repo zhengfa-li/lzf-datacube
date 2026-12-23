@@ -2,8 +2,10 @@
 param([string]$Api='http://127.0.0.1:5173/api',[string]$ProjectName='test')
 $ErrorActionPreference='Stop'
 $base=$Api.TrimEnd('/')
+. "$PSScriptRoot\session.ps1"
+$auth = Connect-DataxApi $base
 function Read-TestResource([string]$path) {
-    $result=Invoke-RestMethod -Uri "$base/$path" -Method Get -TimeoutSec 15
+    $result=Invoke-RestMethod @auth -Uri "$base/$path" -Method Get -TimeoutSec 15
     if ($result.code -ne 0) { throw "$path $($result.message)" }
     return $result.data
 }

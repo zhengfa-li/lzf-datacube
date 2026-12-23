@@ -1,6 +1,5 @@
 package com.ndicsh.datax.api.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.entity.QualityResult;
 import com.ndicsh.datax.api.entity.QualityRule;
 import com.ndicsh.datax.api.entity.Source;
@@ -10,45 +9,59 @@ import com.ndicsh.datax.api.mapper.QualityResultMapper;
 import com.ndicsh.datax.api.mapper.QualityRuleMapper;
 import com.ndicsh.datax.api.mapper.SyncTaskMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
-import com.ndicsh.datax.api.service.MetadataService.Column;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaQuery;
+import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 import static com.ndicsh.datax.api.service.CatalogService.get;
 import static com.ndicsh.datax.api.service.CatalogService.text;
 
 /** 每个任务独立维护规则。质量结果按检测时的范围、强弱及业务日期留档。 */
 @Service
-@RequiredArgsConstructor
 public class QualityService {
     private static final int MAX_RULES = 100;
+    static final int WAIT_SECONDS = 60;
 
     private final QualityRuleMapper rules;
     private final QualityResultMapper results;
     private final SyncTaskMapper tasks;
     private final TaskRunMapper runs;
     private final CatalogService catalog;
-    private final MetadataService metadata;
+    private final QualityEvaluator evaluator;
     private final TransactionTemplate transactions;
     private final AlertService alerts;
     private final TaskService taskService;
     private final ObjectMapper json;
+
+    public QualityService(QualityRuleMapper rules, QualityResultMapper results, SyncTaskMapper tasks,
+                          TaskRunMapper runs, CatalogService catalog, QualityEvaluator evaluator,
+                          TransactionTemplate transactions, AlertService alerts, TaskService taskService,
+                          ObjectMapper json) {
+        this.rules = rules;
+        this.results = results;
+        this.tasks = tasks;
+        this.runs = runs;
+        this.catalog = catalog;
+        this.evaluator = evaluator;
+        this.transactions = transactions;
+        this.alerts = alerts;
+        this.taskService = taskService;
+        this.json = json;
+    }
 
     public record RuleInput(@NotBlank @Size(max = 24) String metric, @Size(max = 64) String columnName,
                             @NotBlank @Size(max = 2) String comparison, @NotBlank @Size(max = 64) String threshold,
@@ -63,11 +76,17 @@ public class QualityService {
     public enum Gate {
         PENDING, BLOCKED, PASSED;
 
-        private static final int WAIT_SECONDS = 60;
-
         boolean waiting(TaskRun run) {
-            return this == PENDING && run.getEndTime() != null
-                    && run.getEndTime().plusSeconds(WAIT_SECONDS).isAfter(LocalDateTime.now());
+            if (this != PENDING || run.getEndTime() == null) {
+                return false;
+            }
+            // 超时与重启补检统一由 QualityRecovery 裁决。清除标记前不能仅凭旧截止时间判定失败。
+            if (run.getQualityDeadline() != null) {
+                return true;
+            }
+            // 旧实例没有物理目标摘要和检测标记，兼容原来的归档等待期。
+            return run.getTargetKey() == null
+                    && run.getEndTime().plusSeconds(WAIT_SECONDS).isAfter(LocalDateTime.now(SchedulingSql.ZONE));
         }
     }
 
@@ -213,11 +232,14 @@ public class QualityService {
     }
 
     public Overview overview(long taskId) {
-        get(tasks, taskId);
-        List<QualityRule> config = rules.selectList(lambdaQuery(QualityRule.class)
-                .eq(QualityRule::getTaskId, taskId).orderByAsc(QualityRule::getId));
         List<QualityResult> history = results.selectList(lambdaQuery(QualityResult.class)
                 .eq(QualityResult::getTaskId, taskId).orderByDesc(QualityResult::getId).last("LIMIT 100"));
+        if (tasks.selectById(taskId) == null) {
+            require(!history.isEmpty(), "任务不存在");
+            return new Overview(List.of(), history);
+        }
+        List<QualityRule> config = rules.selectList(lambdaQuery(QualityRule.class)
+                .eq(QualityRule::getTaskId, taskId).orderByAsc(QualityRule::getId));
         return new Overview(config, history);
     }
 
@@ -241,12 +263,7 @@ public class QualityService {
         QualityCheck.validate(rule);
         // 允许直接停用失效规则，避免目标字段被移除后无法停止告警。
         if (ruleId == null || Boolean.TRUE.equals(input.enabled()) || !sameDefinition(owned(taskId, ruleId), rule)) {
-            Source target = catalog.source(task.getProjectId(), task.getTargetId());
-            var table = new SchemaCheckService.Table(target, metadata.columns(target, task.getTargetTable()));
-            QualityCheck.validateScope(task, rule, table, name -> {
-                Source source = sourceFor(task, name);
-                return new SchemaCheckService.Table(source, metadata.columns(source, name));
-            });
+            evaluator.validateScope(task, rule);
         }
         return transactions.execute(status -> {
             lockTarget(task);
@@ -271,15 +288,6 @@ public class QualityService {
                 && Objects.equals(first.getStrongRule(), second.getStrongRule())
                 && Objects.equals(first.getComparison(), second.getComparison())
                 && Objects.equals(first.getThreshold(), second.getThreshold());
-    }
-
-    private Source sourceFor(SyncTask task, String table) {
-        if (task.getSourceTables() == null) {
-            taskService.decode(task);
-        }
-        require(task.getSourceTables() != null && task.getSourceTables().contains(table),
-                "对账来源表不在该任务的来源表中，请检查任务映射");
-        return catalog.source(task.getProjectId(), task.getSourceId());
     }
 
     private QualityRule owned(long taskId, long ruleId) {
@@ -315,18 +323,44 @@ public class QualityService {
         return execute(get(tasks, taskId), null, date);
     }
 
-    /** 由运行服务在成功提交后调用。挂起原事务资源，确保检测结果独立提交。 */
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public void afterSuccess(long runId) {
+    /** 与同步成功和位点一起提交。空快照不占用目标表，异常快照交由异步检测告警。 */
+    void schedule(TaskRun run) {
+        try {
+            boolean empty = run.getQualitySnapshot() == null ? enabled(run.getTaskId()).isEmpty()
+                    : QualitySnapshot.decode(json, run.getQualitySnapshot(), run.getTaskId()).rules().isEmpty();
+            if (empty) {
+                return;
+            }
+        } catch (BusinessException ignored) {
+            // 已写入的事实不能因快照损坏而丢失。
+        }
+        run.setQualityDeadline(run.getEndTime().plusSeconds(WAIT_SECONDS));
+    }
+
+    void afterSuccess(long runId) {
         TaskRun run = runs.selectById(runId);
-        if (run == null || !"SUCCEEDED".equals(run.getStatus())) {
+        if (run == null || !"SUCCEEDED".equals(run.getStatus()) || run.getQualityDeadline() == null
+                || !run.getQualityDeadline().isAfter(LocalDateTime.now(SchedulingSql.ZONE))) {
             return;
         }
-        SyncTask task = tasks.selectById(run.getTaskId());
-        if (task == null || !run.getProjectId().equals(task.getProjectId())) {
-            return;
-        }
+        SyncTask task = get(tasks, run.getTaskId());
+        CatalogService.checkProject(run.getProjectId(), task.getProjectId());
         execute(task, run, run.getBusinessDate());
+    }
+
+    // 归档和超时竞争同一条记录，只有一个事务可释放目标表，迟到结果不得覆盖告警。
+    private boolean release(TaskRun run) {
+        return runs.update(lambdaUpdate(TaskRun.class).eq(TaskRun::getId, run.getId())
+                .eq(TaskRun::getQualityDeadline, run.getQualityDeadline())
+                .set(TaskRun::getQualityDeadline, null)) == 1;
+    }
+
+    @Transactional
+    public void failPending(TaskRun run, String reason) {
+        if (release(run)) {
+            alerts.raise(run.getProjectId(), "QUALITY", "TASK", run.getTaskId(), run.getId(),
+                    run.getTaskName(), reason + "，请手动复查数据质量");
+        }
     }
 
     private void notifyProblems(SyncTask task, long runId, List<QualityResult> checked) {
@@ -355,13 +389,15 @@ public class QualityService {
             enabled = enabled.stream().filter(rule -> !Boolean.TRUE.equals(rule.getWindowed())).toList();
             require(!enabled.isEmpty(), "增量窗口对账需在同步成功后自动执行或复检");
         } else if (enabled.isEmpty() || recorded(runId)) {
+            release(run);
             return List.of();
         }
         List<QualityResult> checked = evaluate(task, enabled, runId, businessDate, run);
         // 远端聚合不占用项目锁。归档时重新检查目标及实例，避免并发删除或重复通知。
         Boolean saved = transactions.execute(status -> {
             lockTarget(task);
-            if (runId != null && recorded(runId)) {
+            if (runId != null && (!run.getQualityDeadline().isAfter(LocalDateTime.now(SchedulingSql.ZONE))
+                    || !release(run) || recorded(runId))) {
                 return false;
             }
             for (QualityResult item : checked) {
@@ -375,78 +411,7 @@ public class QualityService {
         return Boolean.TRUE.equals(saved) ? checked : List.of();
     }
 
-    private record Measure(QualityRule rule, QualityResult result) {
-    }
-
-    /** 同表多项指标共用一次只读查询，单个来源失败不影响其他表或普通规则。 */
     List<QualityResult> evaluate(SyncTask task, List<QualityRule> enabled, Long runId, LocalDate businessDate, TaskRun run) {
-        if (task.getMappingMode() == null && enabled.stream().anyMatch(r -> Boolean.TRUE.equals(r.getWindowed()))) {
-            taskService.decode(task);
-        }
-        List<Measure> measures = enabled.stream().map(rule -> {
-            QualityResult row = QualityCheck.snapshot(task, rule, runId, businessDate);
-            if (row.getWindowed() && run != null) {
-                row.setLowerBound(run.getLowerBound());
-                row.setUpperBound(run.getUpperBound());
-            }
-            return new Measure(rule, row);
-        }).toList();
-        List<Column> targetColumns = aggregate(task, task.getTargetTable(), false, measures, businessDate, List.of());
-        measures.stream().filter(m -> m.result().getStatus() == null && QualityCheck.reconciles(m.rule().getComparison()))
-                .collect(Collectors.groupingBy(m -> m.rule().getSourceTable()))
-                .forEach((table, group) -> aggregate(task, table, true, group, businessDate, targetColumns));
-        List<QualityResult> checked = measures.stream().map(Measure::result).toList();
-        checked.stream().filter(item -> item.getStatus() == null)
-                .forEach(item -> QualityCheck.apply(item, item.getActualValue()));
-        return checked;
-    }
-
-    private List<Column> aggregate(SyncTask task, String table, boolean fromSource, List<Measure> measures,
-                                   LocalDate businessDate, List<Column> targetColumns) {
-        String side = fromSource ? "来源表 " + table + "，" : "目标表 " + table + "，";
-        try {
-            Source db = fromSource ? sourceFor(task, table) : catalog.source(task.getProjectId(), task.getTargetId());
-            List<Column> columns = metadata.columns(db, table);
-            List<QualityCheck.Projection> runnable = new ArrayList<>();
-            List<QualityResult> pending = new ArrayList<>();
-            for (Measure measure : measures) {
-                QualityRule rule = fromSource ? QualityCheck.sourceMetric(measure.rule()) : measure.rule();
-                try {
-                    String filter = "";
-                    if (measure.result().getWindowed()) {
-                        QualityWindow window = QualityWindow.mapping(task, measure.rule());
-                        if (fromSource) {
-                            window.validateColumns(targetColumns, columns);
-                        } else {
-                            window.validateColumn(columns, false);
-                        }
-                        filter = window.filter(db, fromSource, measure.result());
-                    }
-                    runnable.add(QualityCheck.projection(db, columns, rule, businessDate, filter));
-                    pending.add(measure.result());
-                } catch (BusinessException ex) {
-                    QualityCheck.error(measure.result(), side + ex.getMessage());
-                }
-            }
-            if (!runnable.isEmpty()) {
-                String sql = QualityCheck.select(db, table, columns, runnable);
-                // 复用只读事务、10 秒查询超时和回滚。聚合查询只接收单行数值。
-                List<List<String>> rows = metadata.sqlPreview(db, sql).rows();
-                require(rows.size() == 1 && rows.get(0).size() == pending.size(), "聚合查询返回了意外的结果");
-                for (int i = 0; i < pending.size(); i++) {
-                    if (fromSource) {
-                        pending.get(i).setSourceValue(rows.get(0).get(i));
-                    } else {
-                        pending.get(i).setActualValue(rows.get(0).get(i));
-                    }
-                }
-            }
-            return columns;
-        } catch (RuntimeException ex) {
-            String message = ex instanceof BusinessException ? ex.getMessage() : "质量检测执行异常，请检查表与数据源";
-            measures.stream().map(Measure::result).filter(item -> item.getStatus() == null)
-                    .forEach(item -> QualityCheck.error(item, side + message));
-            return List.of();
-        }
+        return evaluator.evaluate(task, enabled, runId, businessDate, run);
     }
 }

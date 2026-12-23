@@ -1,11 +1,11 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -52,7 +52,7 @@ class JobValidatorTest {
     @Test
     void acceptsOnlyLowercasePlainPostgresSplitNames() {
         ((ObjectNode) root.at("/job/content/0/reader")).put("name", "postgresqlreader");
-        reader.put("driverVersion", "42.7.15");
+        reader.put("driverVersion", JobValidator.POSTGRES_DRIVER_VERSION);
         reader.putArray("column").add("\"id\"");
         ObjectNode connection = (ObjectNode) reader.at("/connection/0");
         connection.putArray("jdbcUrl").add("jdbc:postgresql://localhost:5432/db?currentSchema=public&connectTimeout=5");
@@ -84,6 +84,18 @@ class JobValidatorTest {
     @Test
     void rejectsOtherPlugins() {
         ((ObjectNode) root.at("/job/content/0/reader")).put("name", "streamreader");
+        assertInvalid();
+    }
+
+    @Test
+    void rejectsMissingOrNonStringFieldsWithABadRequest() {
+        reader.put("password", 123);
+        assertInvalid();
+        reader.put("password", "test-secret");
+        writer.remove("writeMode");
+        assertInvalid();
+        writer.put("writeMode", "update");
+        writer.putArray("column").addObject();
         assertInvalid();
     }
 
@@ -173,7 +185,7 @@ class JobValidatorTest {
         writer.putArray("column").add("`dest_id`");
         assertInvalid();
         usePostgres();
-        writer.put("driverVersion", "8.0.33");
+        writer.put("driverVersion", JobValidator.MYSQL_DRIVER_VERSION);
         assertInvalid();
     }
 
@@ -191,7 +203,7 @@ class JobValidatorTest {
     private void usePostgres() {
         ((ObjectNode) root.at("/job/content/0/writer")).put("name", "postgresqlwriter");
         writer.put("writeMode", "insert");
-        writer.put("driverVersion", "42.7.15");
+        writer.put("driverVersion", JobValidator.POSTGRES_DRIVER_VERSION);
         writer.putArray("column").add("\"dest_id\"");
         ObjectNode connection = (ObjectNode) writer.at("/connection/0");
         connection.put("jdbcUrl", "jdbc:postgresql://127.0.0.1:5432/test?currentSchema=public&connectTimeout=5");

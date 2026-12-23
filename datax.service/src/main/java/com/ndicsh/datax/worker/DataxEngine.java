@@ -1,13 +1,13 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -123,12 +123,12 @@ class DataxEngine {
 
     /** 仅对已通过校验的 PG 读端启用会话与事务级只读，不修改请求或写端连接。 */
     static JsonNode executionJob(JsonNode job) {
-        if (!"postgresqlreader".equals(job.at("/job/content/0/reader/name").asText())) {
+        if (!"postgresqlreader".equals(job.at("/job/content/0/reader/name").stringValue())) {
             return job;
         }
         JsonNode runtime = job.deepCopy();
         ArrayNode urls = (ArrayNode) runtime.at("/job/content/0/reader/parameter/connection/0/jdbcUrl");
-        urls.set(0, urls.textNode(urls.get(0).asText() + "&readOnly=true&readOnlyMode=always"));
+        urls.set(0, urls.get(0).stringValue() + "&readOnly=true&readOnlyMode=always");
         return runtime;
     }
 

@@ -117,12 +117,16 @@ CREATE TABLE IF NOT EXISTS t_task_run (
     next_retry_time DATETIME(3) NULL COMMENT '下次重试',
     retry_log TEXT NULL COMMENT '重试记录',
     quality_snapshot JSON NULL COMMENT '派发时启用的质量规则',
+    target_key CHAR(64) NULL COMMENT '派发时物理目标表摘要',
+    quality_deadline DATETIME(3) NULL COMMENT '自动检测待处理截止时间，完成后清空',
     added_by INT NOT NULL DEFAULT 0 COMMENT '创建人，0 为系统',
     added_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     last_modified_by INT NOT NULL DEFAULT 0 COMMENT '修改人，0 为系统',
     last_modified_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
     valid INT NOT NULL DEFAULT 1 COMMENT '有效标志，1 有效，0 已删除',
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    INDEX idx_run_quality_deadline (quality_deadline),
+    INDEX idx_run_status_retry (status, next_retry_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运行实例';
 
 CREATE TABLE IF NOT EXISTS t_workflow (

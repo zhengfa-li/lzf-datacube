@@ -1,3 +1,6 @@
+import type { Health, Run } from './api'
+import type { ProjectTarget } from './workspace'
+
 export interface Day {
   date: string
   total: number
@@ -16,13 +19,13 @@ export interface InstanceRef {
   message: string
 }
 export interface Problem extends InstanceRef {
-  status: 'FAILED'
+  status: 'FAILED' | 'UNKNOWN'
   startTime: string
 }
 export interface Alert extends InstanceRef {
   id: number
   projectId: number
-  kind: 'FAILED' | 'TIMEOUT' | 'EMPTY' | 'QUALITY' | 'MISSED' | 'SCHEMA' | 'DEPENDENCY'
+  kind: keyof typeof kinds
   missedFrom?: string
   missedTo?: string
   handled: boolean
@@ -31,13 +34,45 @@ export interface Alert extends InstanceRef {
 }
 export interface OperationsData {
   days: Day[]
-  exceptions: Problem[]
-  alerts: Alert[]
+}
+export interface HomeSummary extends OperationsData {
+  projects: number
+  sources: number
+  tasks: number
+  workflows: number
   openCount: number
+  running: number
+  queued: number
+  retryWait: number
+  unknown: number
+  health?: Health
+}
+export type RecentRun = Pick<Run, 'id' | 'taskName' | 'projectId' | 'triggerType' | 'status' | 'startTime'> & {
+  endTime?: string | null
 }
 export const kinds = {
-  FAILED: '运行失败', TIMEOUT: '运行超时', EMPTY: '空数据', QUALITY: '数据质量',
+  FAILED: '运行失败', UNKNOWN: '待核对', TIMEOUT: '运行超时', EMPTY: '空数据', QUALITY: '数据质量',
   MISSED: '调度漏跑', SCHEMA: '结构变更', DEPENDENCY: '外部上游未就绪',
+}
+
+export function alertTarget(alert: Alert): ProjectTarget | undefined {
+  const { objectType, objectId, runId, missedFrom, missedTo } = alert
+  if (alert.kind === 'MISSED' && missedFrom && missedTo && objectId) {
+    return { kind: 'missed', objectType, objectId, from: missedFrom, to: missedTo }
+  }
+  if (runId) return { kind: objectType === 'TASK' ? 'log' : 'workflow-run', id: runId }
+  return undefined
+}
+
+export const handlingPath = (alert: Alert) => '/alerts/' + alert.id + '/handling?projectId=' + alert.projectId
+export const rate = (value: number | null) => value == null ? '—' : Number(value.toFixed(1)) + '%'
+
+// API 返回 UTC+8 本地时间。浏览器的时区和夏令时不能改变实例耗时。
+export function elapsed(run: RecentRun, now = Date.now()) {
+  const start = Date.parse(run.startTime + '+08:00')
+  const end = run.endTime ? Date.parse(run.endTime + '+08:00')
+    : ['RUNNING', 'QUEUED', 'RETRY_WAIT'].includes(run.status) ? now : NaN
+  return duration(end >= start ? (end - start) / 1000 : null)
 }
 
 // 以服务端 UTC+8 的自然日分组，日期运算与浏览器的夏令时无关。

@@ -1,7 +1,6 @@
 package com.ndicsh.datax.api.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Edge;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Node;
@@ -25,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -52,7 +52,7 @@ class WorkflowRecheckTest {
     private final TaskRunMapper runs = mock(TaskRunMapper.class);
     private final QualityService quality = mock(QualityService.class);
     private final PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
-    private final WorkflowStore store = new WorkflowStore(new ObjectMapper(), workflows, flows);
+    private final WorkflowStore store = new WorkflowStore(new JsonMapper(), workflows, flows);
     private final WorkflowService service = new WorkflowService(store, workflows, flows, sync,
             mock(CatalogService.class), mock(BackfillGuard.class), mock(VersionStore.class),
             mock(ResourceRecords.class), mock(AlertService.class),
@@ -100,6 +100,7 @@ class WorkflowRecheckTest {
         flow.setProjectId(4L);
         flow.setId(3L);
         flow.setGraphJson(failed.getGraphJson());
+        when(workflows.selectById(3L)).thenReturn(flow);
         when(workflows.selectOne(any())).thenReturn(flow);
         when(sync.selectList(any())).thenReturn(List.of(task));
         when(flows.selectById(20L)).thenReturn(failed);
@@ -125,6 +126,17 @@ class WorkflowRecheckTest {
         QualityResult row = QualityCheck.snapshot(task, count, null, DAY);
         row.setStatus(status);
         return List.of(row);
+    }
+
+    @Test
+    void deletedWorkflowCanBeViewedButCannotRecheckOrResume() {
+        when(workflows.selectById(3L)).thenReturn(null);
+        when(workflows.selectOne(any())).thenReturn(null);
+        assertThat(service.instance(20L).getStatus()).isEqualTo("FAILED");
+        assertThatThrownBy(() -> service.recheck(20L)).hasMessageContaining("已删除");
+        assertThatThrownBy(() -> service.resume(20L)).hasMessageContaining("已删除");
+        verifyNoInteractions(quality, tasks);
+        verify(flows, never()).insert(any(WorkflowRun.class));
     }
 
     @Test
@@ -220,7 +232,7 @@ class WorkflowRecheckTest {
     @Test
     void backfillResumeCannotBypassQualityAndRecoveredDayStillSkipsForward() {
         var batches = mock(BackfillMapper.class);
-        var backfills = new BackfillService(batches, tasks, mock(RunService.class), mock(JobFactory.class),
+        var backfills = new BackfillService(batches, tasks, mock(RunService.class),
                 service, store, mock(CatalogService.class), new TransactionTemplate(manager),
                 quality, mock(WorkflowRecheck.class), runs);
         Backfill batch = new Backfill();

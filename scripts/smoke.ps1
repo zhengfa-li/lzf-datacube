@@ -11,6 +11,8 @@ if (-not $Run) {
 
 $null = Get-Command mysql.exe -ErrorAction Stop
 $api = "http://127.0.0.1:$ApiPort/api"
+. "$PSScriptRoot\session.ps1"
+$auth = Connect-DataxApi $api
 $dbUser = if ($env:DB_USER) { $env:DB_USER } else { 'root' }
 $dbPassword = [string]$env:DB_PASSWORD
 if ([string]::IsNullOrWhiteSpace($dbPassword)) { throw 'Set DB_USER and DB_PASSWORD for the fixture. Upstream DataX requires a non-empty password.' }
@@ -43,7 +45,7 @@ function Invoke-SmokeApi([string]$Method, [string]$Path, $Body = $null) {
         $options.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress -Depth 10))
     }
     try {
-        $result = Invoke-RestMethod @options
+        $result = Invoke-RestMethod @auth @options
     } catch {
         $reason = $_.Exception.Message
         try {
@@ -144,12 +146,12 @@ CREATE TABLE $table (
         syncMode = 'INCREMENTAL'; watermarkColumn = 'id'; watermark = '0'; channel = 1
         timeoutSeconds = 120; cron = ''; enabled = $false; description = ''
     }
-    $schedule = (Get-Date).AddSeconds(8)
+    $schedule = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, 'China Standard Time').AddSeconds(8)
     $taskBody.name = 'Schedule check'
     $taskBody.cron = $schedule.ToString('ss mm HH') + ' * * *'
     $taskBody.enabled = $true
     $scheduled = New-SmokeResource tasks $taskBody
-    $result = Invoke-RestMethod -Method POST -Uri "$api/tasks" -ContentType application/json -Body ($taskBody | ConvertTo-Json -Depth 8)
+    $result = Invoke-RestMethod @auth -Method POST -Uri "$api/tasks" -ContentType application/json -Body ($taskBody | ConvertTo-Json -Depth 8)
     if ($result.code -eq 0) { throw 'Accepted a duplicate task' }
     $preview = Invoke-SmokeApi GET "/tasks/$($scheduled.id)/preview"
     Assert-SmokeEqual $preview.job.content[0].reader.parameter.password '******' 'Password masking'
@@ -161,7 +163,7 @@ CREATE TABLE $table (
     } while (-not $current)
     $script:runningId = $current.id
     Assert-SmokeEqual $current.triggerType 'CRON' 'Scheduled trigger type'
-    $second = Invoke-RestMethod -Method POST -Uri "$api/tasks/$($scheduled.id)/runs"
+    $second = Invoke-RestMethod @auth -Method POST -Uri "$api/tasks/$($scheduled.id)/runs"
     if ($second.code -eq 0) { throw 'Concurrent run was accepted' }
     $null = Invoke-SmokeApi PUT "/runs/$script:runningId/cancellation"
     do {
@@ -177,10 +179,21 @@ CREATE TABLE $table (
     $taskBody.enabled = $false
     $updated = Invoke-SmokeApi PUT "/tasks/$($scheduled.id)" $taskBody
     Assert-SmokeEqual $updated.configVersion 2 'Saved version'
-    $overlap = Invoke-RestMethod -Method PUT -Uri "$api/tasks/$($scheduled.id)" -ContentType 'application/json' -Body ($taskBody | ConvertTo-Json -Depth 8)
+    $overlap = Invoke-RestMethod @auth -Method PUT -Uri "$api/tasks/$($scheduled.id)" -ContentType 'application/json' -Body ($taskBody | ConvertTo-Json -Depth 8)
     Assert-SmokeEqual $overlap.code 400 'Conflict for stale configuration'
     $taskBody.Remove('configVersion')
     Assert-SmokeEqual $updated.nextRunTime '' 'Stopped schedule'
+    $firings = @(Invoke-SmokeApi GET '/schedules/preview?cron=0%200%201%20*%20*%20*')
+    Assert-SmokeEqual $firings.Count 5 'Cron preview count'
+    Assert-SmokeEqual ([datetime]$firings[0].time).Date.AddDays(-1) ([datetime]$firings[0].businessDate) 'Business day'
+    $batch = @{ projectId = $projectId; enabled = $true
+        items = @(@{ id = $scheduled.id; configVersion = $updated.configVersion }) }
+    $changed = @(Invoke-SmokeApi PUT '/tasks/schedules' $batch)
+    Assert-SmokeEqual $changed[0].success $true 'Batch enable'
+    $batch.enabled = $false
+    $batch.items[0].configVersion++
+    $changed = @(Invoke-SmokeApi PUT '/tasks/schedules' $batch)
+    Assert-SmokeEqual $changed[0].success $true 'Batch disable'
     Write-Host 'Schedule, duplicate guard, masking, task mutex, cancellation and unchanged watermark passed.'
     $taskBody.enabled = $false
     $taskBody.cron = ''
@@ -190,8 +203,11 @@ CREATE TABLE $table (
     $stale = $taskBody.Clone()
     $stale.configVersion = $incremental.configVersion
     $stale.expectedWatermark = '0'
-    $conflict = Invoke-RestMethod -Method PUT -Uri "$api/tasks/$($incremental.id)" -ContentType 'application/json' -Body ($stale | ConvertTo-Json -Depth 8)
+    $conflict = Invoke-RestMethod @auth -Method PUT -Uri "$api/tasks/$($incremental.id)" -ContentType 'application/json' -Body ($stale | ConvertTo-Json -Depth 8)
     Assert-SmokeEqual $conflict.code 400 'Stale edit must be rejected'
+    $stale.Remove('expectedWatermark')
+    $saved = Invoke-SmokeApi PUT "/tasks/$($incremental.id)" $stale
+    Assert-SmokeEqual $saved.watermark '3' 'Ordinary edits preserve the committed watermark'
     $latest = @(Invoke-SmokeApi GET "/runs/latest?projectId=$projectId")
     Assert-SmokeEqual $latest.Count 2 'Latest task count'
     Assert-SmokeEqual ($latest | Where-Object taskId -eq $scheduled.id).status 'CANCELLED' 'Last scheduled status'
@@ -206,7 +222,31 @@ CREATE TABLE $table (
     $taskBody.watermarkColumn = ''
     $taskBody.watermark = ''
     $full = New-SmokeResource tasks $taskBody
+    $null = Invoke-SmokeApi POST "/tasks/$($full.id)/quality/rules" @{
+        metric = 'ROW_COUNT'; comparison = 'EQ'; threshold = '3'; enabled = $true; strongRule = $true
+    }
     Invoke-SmokeRun $full.id 3 '1:updated:11,3:beta:33,4:gamma:44'
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $quality = Invoke-SmokeApi GET "/tasks/$($full.id)/quality"
+        if ($quality.results.Count) { break }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Assert-SmokeEqual $quality.results.Count 1 'Automatic quality result count'
+    Assert-SmokeEqual $quality.results[0].status 'PASSED' 'Automatic quality result'
+    $days = @(Invoke-SmokeApi GET "/operations/trends?projectId=$projectId")
+    Assert-SmokeEqual $days.Count 7 'Trend days'
+    Assert-SmokeEqual ($days | Measure-Object -Property succeeded -Sum).Sum 3 'Successful runs'
+    Assert-SmokeEqual ($days | Measure-Object -Property cancelled -Sum).Sum 1 'Cancelled runs'
+    $summary = Invoke-SmokeApi GET "/home/summary?projectId=$projectId"
+    Assert-SmokeEqual $summary.tasks 3 'Home tasks'
+    Assert-SmokeEqual $summary.days.Count 7 'Home trend'
+    Assert-SmokeEqual $summary.health.ready $true 'Home worker health'
+    $recent = @(Invoke-SmokeApi GET "/home/runs?projectId=$projectId")
+    Assert-SmokeEqual $recent.Count 4 'Home recent runs'
+    $open = Invoke-SmokeApi GET "/home/alerts?projectId=$projectId&handled=false"
+    Assert-SmokeEqual $open.total $summary.openCount 'Home alert count'
+    Write-Host 'PASS Cron preview, batch enable/disable, home summary, alerts and recent runs.'
 } finally {
     if ($script:runningId) {
         try {

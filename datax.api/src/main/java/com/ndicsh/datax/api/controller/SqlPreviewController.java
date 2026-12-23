@@ -8,7 +8,6 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -17,9 +16,12 @@ import java.time.LocalDate;
 
 /** 试运行仅查询源库，不创建任务或运行实例。 */
 @RestController
-@RequiredArgsConstructor
 public class SqlPreviewController {
     private final SqlMappingService sql;
+
+    public SqlPreviewController(SqlMappingService sql) {
+        this.sql = sql;
+    }
 
     public record PreviewInput(@NotNull @Positive Long projectId, @NotNull @Positive Long sourceId,
                                @NotBlank @Size(max = 16000) String querySql, LocalDate businessDate) {

@@ -2,16 +2,16 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent 
 import {
   ArrowRightLeft, Check, CircleStop, GripVertical, Maximize2, Minus, Play, Plus, Trash2, X,
 } from 'lucide-react'
+import { taskSources } from './api'
 import { useWorkspace } from './workspace'
+import { statusLabel } from './ui'
 import {
   NODE_HEIGHT, NODE_WIDTH, TASK_DRAG, connectionIssue, coordinate, edgeKey, nodeTitle, removeNode,
   type Edge, type FlowNode, type Graph, type NodeState, type RunState,
 } from './workflowGraph'
 
 const states = {
-  WAITING: '等待中', QUEUED: '排队中', RUNNING: '运行中', CANCELLED: '已取消',
-  CANCELLING: '取消中', READY: '待派发', FAILED: '失败', SUCCEEDED: '成功', SKIPPED: '已跳过',
-  RETRY_WAIT: '等待重试',
+  ...statusLabel, WAITING: '等待中', CANCELLING: '取消中', READY: '待派发', SKIPPED: '已跳过',
 }
 export function FlowStatus({ status }: { status: NodeState | RunState }) {
   return <span className={'badge dot ' + status}>{states[status] ?? status}</span>
@@ -242,13 +242,14 @@ export function WorkflowCanvas({ graph, change, dropTask, selected, inspect }: C
             const task = tasks.find(t => t.id === n.taskId)
             const Icon = n.type === 'START' ? Play : n.type === 'END' ? CircleStop : ArrowRightLeft
             const label = title(n.id)
-            const hint = n.type === 'TASK' ? task?.targetTable || '任务已移除' : n.type === 'START' ? '流程入口' : '流程出口'
-            const chosen = origin?.id === n.id || moving?.id === n.id || (!change && selected === n.id)
+            const hint = task ? taskSources(task).join('、') + ' → ' + task.targetTable
+              : n.type === 'TASK' ? '任务已移除' : n.type === 'START' ? '流程入口' : '流程出口'
+            const chosen = origin?.id === n.id || moving?.id === n.id || selected === n.id
             return <div key={n.id} className={'wf-node wf-' + n.type + (chosen ? ' is-active' : '')}
               style={{ left: n.x, top: n.y, width: NODE_WIDTH, height: NODE_HEIGHT }}>
               {change && n.type !== 'START' && <button className={'wf-port in' + (origin ? ' ready' : '')}
                 title="连接上游" aria-label={'连接到' + label} onClick={() => origin ? connect(n.id) : notify('请先点击上游节点右侧的圆点')} />}
-              <button className={'wf-node-body' + (change ? ' editable' : '')} title={label}
+              <button className={'wf-node-body' + (change ? ' editable' : '')} title={label + ' · ' + (n.message || hint)}
                 onPointerDown={e => start(e, n, 'MOVE')}
                 onClick={() => {
                   if (origin) connect(n.id)
@@ -269,7 +270,9 @@ export function WorkflowCanvas({ graph, change, dropTask, selected, inspect }: C
                 }}>
                 <span className="wf-node-icon"><Icon size={16} /></span>
                 <span className="wf-node-label"><strong>{label}</strong>
-                  {n.status ? <FlowStatus status={n.status} /> : <small>{hint}</small>}</span>
+                  {n.externalDeadline ? <span className="badge dot WAITING">等待外部上游</span>
+                    : n.qualityBlocked ? <span className="badge dot FAILED">强规则阻断</span>
+                    : n.status ? <FlowStatus status={n.status} /> : <small>{hint}</small>}</span>
                 {change && <GripVertical size={14} />}
               </button>
               {change && n.type !== 'END' && <button className="wf-port out" title="连接下游" aria-label={'从' + label + '连出'}

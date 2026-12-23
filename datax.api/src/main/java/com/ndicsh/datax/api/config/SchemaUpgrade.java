@@ -1,6 +1,5 @@
 package com.ndicsh.datax.api.config;
 
-import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,12 +7,15 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
-/** 仅补齐旧库缺失列。表名和定义均为代码常量。 */
+/** 仅补齐旧库缺失的列和普通索引。表名和定义均为代码常量。 */
 @Component
 @DependsOnDatabaseInitialization
-@RequiredArgsConstructor
 public class SchemaUpgrade implements InitializingBean {
     private final JdbcTemplate jdbc;
+
+    public SchemaUpgrade(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
 
     @Override
     public void afterPropertiesSet() {
@@ -32,7 +34,10 @@ public class SchemaUpgrade implements InitializingBean {
                 "attempt INT NOT NULL DEFAULT 1 COMMENT '第几次执行'",
                 "next_retry_time DATETIME(3) NULL COMMENT '下次重试'",
                 "retry_log TEXT NULL COMMENT '重试记录'",
-                "quality_snapshot JSON NULL COMMENT '派发时启用的质量规则'");
+                "quality_snapshot JSON NULL COMMENT '派发时启用的质量规则'",
+                "target_key CHAR(64) NULL COMMENT '派发时物理目标表摘要'",
+                "quality_deadline DATETIME(3) NULL COMMENT '自动检测待处理截止时间，完成后清空'");
+        upgradeRunIndexes();
         upgrade("t_backfill",
                 "resume_of_id BIGINT NULL COMMENT '从失败批次继续补数据'");
         upgrade("t_alert",
@@ -66,6 +71,17 @@ public class SchemaUpgrade implements InitializingBean {
                 "resume_of_id BIGINT NULL COMMENT '续跑来源工作流实例'",
                 "business_date DATE NULL COMMENT '业务日期'",
                 "backfill_id BIGINT NULL COMMENT '补数据批次'");
+    }
+
+    private void upgradeRunIndexes() {
+        List<String> names = jdbc.queryForList("SELECT DISTINCT index_name FROM information_schema.statistics "
+                + "WHERE table_schema = DATABASE() AND table_name = 't_task_run'", String.class);
+        if (!names.contains("idx_run_quality_deadline")) {
+            jdbc.execute("CREATE INDEX idx_run_quality_deadline ON t_task_run (quality_deadline)");
+        }
+        if (!names.contains("idx_run_status_retry")) {
+            jdbc.execute("CREATE INDEX idx_run_status_retry ON t_task_run (status, next_retry_time)");
+        }
     }
 
     private void upgrade(String table, String... definitions) {

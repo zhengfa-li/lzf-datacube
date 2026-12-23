@@ -6,10 +6,8 @@ import com.ndicsh.datax.api.entity.TaskRun;
 import com.ndicsh.datax.api.mapper.SyncTaskMapper;
 import com.ndicsh.datax.api.mapper.TaskRunMapper;
 import com.ndicsh.datax.api.service.WorkerClient.Snapshot;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -17,7 +15,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -38,16 +35,13 @@ import static com.baomidou.mybatisplus.core.toolkit.Wrappers.lambdaUpdate;
 import static com.ndicsh.datax.api.service.BusinessException.require;
 
 /** 单实例任务预留、派发，以及执行状态和增量位点的事务性更新。 */
-@Slf4j
 @Service
-@RequiredArgsConstructor
 public class RunService {
+    private static final Logger log = LoggerFactory.getLogger(RunService.class);
     private static final Set<String> ACTIVE = Set.of("QUEUED", "RUNNING");
     private static final long RETRY_ID_BASE = 1L << 60;
     private static final int ATTEMPTS_PER_RUN = 4;
     private static final int NOT_FOUND_GRACE_SECONDS = 12;
-    private static final long TRIGGER_INTERVAL_MILLIS = 1_000L;
-    private static final long RECONCILE_INTERVAL_MILLIS = 1_500L;
 
     private static final class Delivery {
         private static final int WAIT_SECONDS = 8;
@@ -81,6 +75,22 @@ public class RunService {
     private final AlertService alerts;
     private final QualityService quality;
     private final VersionStore versions;
+    private final TargetWriteGuard writeGuard;
+
+    public RunService(SyncTaskMapper tasks, TaskRunMapper runs, TaskService taskService, JobFactory jobs,
+                      WorkerClient worker, TransactionTemplate transaction, AlertService alerts,
+                      QualityService quality, VersionStore versions, TargetWriteGuard writeGuard) {
+        this.tasks = tasks;
+        this.runs = runs;
+        this.taskService = taskService;
+        this.jobs = jobs;
+        this.worker = worker;
+        this.transaction = transaction;
+        this.alerts = alerts;
+        this.quality = quality;
+        this.versions = versions;
+        this.writeGuard = writeGuard;
+    }
 
     public List<TaskRun> list(long projectId, Long taskId) {
         return runs.selectList(lambdaQuery(TaskRun.class)
@@ -97,6 +107,19 @@ public class RunService {
         return CatalogService.get(runs, id);
     }
 
+    /** 人工核实原进程已终止后释放占用。保留原告警和计数，不能据此确认已写入或推进位点。 */
+    public TaskRun confirmStopped(long id) {
+        return transaction.execute(status -> {
+            TaskRun run = lockRun(id);
+            require("UNKNOWN".equals(run.getStatus()), "仅结果待核对的实例可确认停止");
+            run.setStatus("FAILED");
+            run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
+            appendMessage(run, "已人工确认原执行停止，按失败结束。已提交的数据不会回滚，日常位点未推进");
+            require(runs.updateById(run) == 1, "保存人工确认失败");
+            return run;
+        });
+    }
+
     private TaskRun stopRetry(TaskRun current) {
         if (!"RETRY_WAIT".equals(current.getStatus())) {
             return current;
@@ -106,7 +129,7 @@ public class RunService {
             if ("RETRY_WAIT".equals(locked.getStatus())) {
                 locked.setStatus("CANCELLED");
                 locked.setNextRetryTime(null);
-                locked.setEndTime(LocalDateTime.now());
+                locked.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
                 locked.setMessage("已取消后续重试");
                 require(runs.updateById(locked) == 1, "取消重试失败");
             }
@@ -147,7 +170,8 @@ public class RunService {
             // PUT 可能先于 POST 到达。仅在该编号的派发尚未结束时等待，随后最多补发一次取消。
             delivery.awaitCompletion();
             TaskRun latest = find(id);
-            return stopRetry(ACTIVE.contains(latest.getStatus()) ? record(id, worker.cancel(executionId(latest))) : latest);
+            return stopRetry(ACTIVE.contains(latest.getStatus())
+                    ? record(id, worker.cancel(executionId(latest))) : latest);
         }
     }
 
@@ -155,7 +179,7 @@ public class RunService {
         long id = run.getId();
         try {
             String reason = "派发前已取消";
-            return record(id, new Snapshot(executionId(run), "CANCELLED", reason, 0, 0, 0, reason));
+            return record(id, new Snapshot(executionId(run), "CANCELLED", reason, 0, 0, 0, reason, "NOT_SUBMITTED"));
         } finally {
             releaseDelivery(id);
         }
@@ -213,19 +237,6 @@ public class RunService {
         Snapshot snapshot;
         try {
             snapshot = worker.submit(executionId(run), dispatch.plan().job(), dispatch.timeout());
-        } catch (RestClientResponseException e) {
-            String reason;
-            if (HttpStatus.TOO_MANY_REQUESTS.equals(e.getStatusCode())) {
-                reason = "执行队列已满，请稍后重试";
-            } else if (HttpStatus.SERVICE_UNAVAILABLE.equals(e.getStatusCode())) {
-                reason = "DataX 运行环境未就绪";
-            } else if (e.getStatusCode().is4xxClientError()) {
-                reason = "执行服务拒绝派发，请检查任务配置";
-            } else {
-                // 代理或执行器返回未知错误时，任务可能已被接收。
-                return find(run.getId());
-            }
-            snapshot = Snapshot.failure(executionId(run), reason);
         } catch (RestClientException e) {
             // 超时有可能发生在对端已接受任务之后。保留实例，由轮询确认，避免重复执行。
             return find(run.getId());
@@ -239,7 +250,7 @@ public class RunService {
 
     Dispatch reserve(long taskId, boolean scheduled, boolean workflow, LocalDate date, Long backfillId) {
         SyncTask task = taskService.lock(taskId);
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(SchedulingSql.ZONE);
         if (scheduled) {
             if (!task.getEnabled() || task.getNextRunTime() == null || task.getNextRunTime().isAfter(now)) {
                 return null;
@@ -248,14 +259,20 @@ public class RunService {
                     .set(SyncTask::getNextRunTime, TaskService.nextTime(task.getCron(), now))) == 1, "更新调度时间失败");
         }
         boolean busy = taskService.busy(taskId, backfillId);
+        String targetKey = busy ? null : writeGuard.tryAcquire(task);
         if (scheduled) {
-            alerts.checkSchedule(task, now, busy);
+            alerts.checkSchedule(task, now, targetKey == null);
         }
-        if (busy) {
-            require(scheduled, "该任务已有运行中的实例");
+        if (targetKey == null) {
+            // 前一节点或上一业务日可能仍在检测弱规则。仅同表后续写入等待，不占用执行通道。
+            if ((workflow || backfillId != null) && writeGuard.checking(task)) {
+                return null;
+            }
+            require(scheduled, busy ? "该任务正在执行、检测质量或等待核对" : "目标表正在写入、检测质量或等待核对");
             return null;
         }
         TaskRun run = new TaskRun();
+        run.setTargetKey(targetKey);
         run.setTaskId(taskId);
         run.setTaskName(task.getName());
         run.setProjectId(task.getProjectId());
@@ -277,7 +294,7 @@ public class RunService {
             }
             reserveDelivery(run.getId());
         } else {
-            alerts.taskFinished(run);
+            alerts.taskFinished(run, null);
         }
         return result;
     }
@@ -311,7 +328,7 @@ public class RunService {
             run.setMessage(ex.getMessage());
             run.setLog(run.getLog() + ex.getMessage());
             run.setStatus("FAILED");
-            run.setEndTime(LocalDateTime.now());
+            run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
         }
         return new Dispatch(run, plan, task.getTimeoutSeconds());
     }
@@ -341,8 +358,7 @@ public class RunService {
     }
 
     private TaskRun record(long id, Snapshot snapshot) {
-        AtomicBoolean successfulTransition = new AtomicBoolean();
-        TaskRun updated = transaction.execute(status -> {
+        return transaction.execute(status -> {
             TaskRun run = lockRun(id);
             if (snapshot.id() != executionId(run) || !ACTIVE.contains(run.getStatus())
                     || ("RUNNING".equals(run.getStatus()) && "QUEUED".equals(snapshot.status()))) {
@@ -362,38 +378,43 @@ public class RunService {
             run.setReadCount(snapshot.readCount());
             run.setWriteCount(snapshot.writeCount());
             run.setErrorCount(snapshot.errorCount());
-            if (!ACTIVE.contains(run.getStatus()) && !scheduleRetry(run)) {
-                run.setEndTime(LocalDateTime.now());
-                alerts.taskFinished(run);
-                successfulTransition.set("SUCCEEDED".equals(run.getStatus()));
-                if ("SUCCEEDED".equals(run.getStatus()) && run.getBackfillId() == null && !run.getUpperBound().isEmpty()) {
-                    require(tasks.update(lambdaUpdate(SyncTask.class).eq(SyncTask::getId, run.getTaskId())
-                            .set(SyncTask::getWatermark, run.getUpperBound())) == 1, "更新任务位点失败");
-                }
+            if (!ACTIVE.contains(run.getStatus())) {
+                finishAttempt(run, snapshot);
             }
             require(runs.updateById(run) == 1, "更新运行实例失败");
             return run;
         });
-        // 仅处理首次成功的状态变更。质量结果不改变已提交的写入和同步位点。
-        if (successfulTransition.get()) {
-            try {
-                quality.afterSuccess(id);
-            } catch (RuntimeException ex) {
-                log.warn("实例 {} 自动校验异常，异常类型 {}", id, ex.getClass().getSimpleName());
-                alerts.raise(updated.getProjectId(), "QUALITY", "TASK", updated.getTaskId(), id,
-                        updated.getTaskName(), "自动校验异常，请手动复查数据质量");
-            }
-        }
-        return updated;
     }
 
-    private boolean scheduleRetry(TaskRun run) {
-        if (!"FAILED".equals(run.getStatus()) || run.getErrorCount() > 0) {
-            return false;
+    private void finishAttempt(TaskRun run, Snapshot snapshot) {
+        if (!scheduleRetry(run, snapshot)) {
+            run.setEndTime(LocalDateTime.now(SchedulingSql.ZONE));
+            alerts.taskFinished(run, snapshot.errorCode());
+            if ("SUCCEEDED".equals(run.getStatus())) {
+                quality.schedule(run);
+                if (run.getBackfillId() == null && !run.getUpperBound().isEmpty()) {
+                    require(tasks.update(lambdaUpdate(SyncTask.class).eq(SyncTask::getId, run.getTaskId())
+                            .set(SyncTask::getWatermark, run.getUpperBound())) == 1, "更新任务位点失败");
+                }
+            }
         }
-        String reason = run.getMessage();
-        if (!(reason.startsWith("DataX 退出码") || reason.startsWith("DataX 执行超时")
-                || reason.startsWith("执行队列已满") || reason.startsWith("DataX 运行环境未就绪"))) {
+        // 未受理的请求没有执行结果。已受理的尝试（包括转入重试等待）只在最外层事务提交后确认。
+        if (switch (snapshot.errorCode()) {
+            case "NOT_SUBMITTED", "QUEUE_FULL", "REJECTED", "WORKER_NOT_READY" -> true;
+            case null, default -> false;
+        }) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                worker.acknowledge(snapshot.id());
+            }
+        });
+    }
+
+    private boolean scheduleRetry(TaskRun run, Snapshot snapshot) {
+        if (!snapshot.transientFailure()) {
             return false;
         }
         SyncTask task = tasks.selectById(run.getTaskId());
@@ -401,68 +422,42 @@ public class RunService {
                 || !"update".equals(task.getWriteMode())) {
             return false;
         }
+        String reason = "[" + snapshot.errorCode() + "] " + snapshot.message();
         run.setStatus("RETRY_WAIT");
-        run.setNextRetryTime(LocalDateTime.now().plusSeconds(task.getRetryIntervalSeconds()));
+        run.setNextRetryTime(LocalDateTime.now(SchedulingSql.ZONE).plusSeconds(task.getRetryIntervalSeconds()));
         run.setRetryLog(Objects.toString(run.getRetryLog(), "") + "第 " + run.getAttempt() + " 次失败，" + reason + "\n");
         run.setMessage("等待第 " + run.getAttempt() + " 次重试，" + reason);
         return true;
     }
 
-    @Scheduled(fixedDelay = TRIGGER_INTERVAL_MILLIS)
-    public void retryDueTasks() {
-        List<TaskRun> due = runs.selectList(lambdaQuery(TaskRun.class).select(TaskRun::getId)
-                .eq(TaskRun::getStatus, "RETRY_WAIT").le(TaskRun::getNextRetryTime, LocalDateTime.now())
-                .orderByAsc(TaskRun::getNextRetryTime).last("LIMIT 16"));
-        for (TaskRun item : due) {
-            try {
-                Dispatch retry = transaction.execute(tx -> {
-                    TaskRun run = lockRun(item.getId());
-                    if (!"RETRY_WAIT".equals(run.getStatus()) || run.getNextRetryTime().isAfter(LocalDateTime.now())) {
-                        return null;
-                    }
-                    SyncTask task = taskService.lock(run.getTaskId());
-                    run.setNextRetryTime(null);
-                    run.setAttempt(run.getAttempt() + 1);
-                    Dispatch next = prepare(task, run);
-                    require(runs.updateById(run) == 1, "保存重试失败");
-                    if (next.plan() != null) {
-                        reserveDelivery(run.getId());
-                    } else {
-                        alerts.taskFinished(run);
-                    }
-                    return next;
-                });
-                dispatch(retry);
-            } catch (RuntimeException ex) {
-                log.warn("重试实例 {} 失败，异常类型 {}", item.getId(), ex.getClass().getName());
+    void retry(long id) {
+        Dispatch retry = transaction.execute(tx -> {
+            TaskRun run = lockRun(id);
+            if (!"RETRY_WAIT".equals(run.getStatus())
+                    || run.getNextRetryTime().isAfter(LocalDateTime.now(SchedulingSql.ZONE))) {
+                return null;
             }
-        }
-    }
-
-    @Scheduled(fixedDelay = TRIGGER_INTERVAL_MILLIS)
-    public void triggerDueTasks() {
-        List<SyncTask> due = tasks.selectList(lambdaQuery(SyncTask.class).select(SyncTask::getId)
-                .eq(SyncTask::getEnabled, true).le(SyncTask::getNextRunTime, LocalDateTime.now())
-                .orderByAsc(SyncTask::getNextRunTime).last("LIMIT 32"));
-        for (SyncTask task : due) {
-            try {
-                start(task.getId(), true);
-            } catch (RuntimeException ex) {
-                log.warn("调度任务 {} 失败，异常类型 {}", task.getId(), ex.getClass().getName());
+            // 等待重试期间仍持有目标表的写入资格，继续使用原实例、业务日及窗口。
+            SyncTask task = taskService.lock(run.getTaskId());
+            run.setNextRetryTime(null);
+            run.setAttempt(run.getAttempt() + 1);
+            Dispatch next = prepare(task, run);
+            require(runs.updateById(run) == 1, "保存重试失败");
+            if (next.plan() != null) {
+                reserveDelivery(id);
+            } else {
+                alerts.taskFinished(run, null);
             }
-        }
-    }
-
-    @Scheduled(fixedDelay = RECONCILE_INTERVAL_MILLIS)
-    public void reconcile() {
-        reconcile(LocalDateTime.now());
+            return next;
+        });
+        dispatch(retry);
     }
 
     void reconcile(LocalDateTime now) {
         List<TaskRun> active = runs.selectList(lambdaQuery(TaskRun.class)
                 .select(TaskRun::getId, TaskRun::getAttempt).in(TaskRun::getStatus, ACTIVE));
         if (!missingSince.isEmpty()) {
-            missingSince.keySet().retainAll(active.stream().map(TaskRun::getId).collect(Collectors.toSet()));
+            missingSince.keySet().retainAll(active.stream().map(RunService::executionId).collect(Collectors.toSet()));
         }
         for (TaskRun run : active) {
             if (deliveries.containsKey(run.getId())) {
@@ -471,9 +466,11 @@ public class RunService {
             try {
                 reconcileOne(run, now);
             } catch (ResourceAccessException ex) {
-                // 连接故障不能证明任务已终止，不释放任务互斥，待执行服务恢复后对账。
+                // 断连时暂停整轮查询，恢复后重新计算连续 404 的时间，保留原任务互斥。
+                missingSince.clear();
                 break;
             } catch (RuntimeException ex) {
+                missingSince.remove(executionId(run));
                 log.warn("更新实例 {} 失败，异常类型 {}", run.getId(), ex.getClass().getName());
             }
         }
@@ -485,13 +482,35 @@ public class RunService {
         try {
             snapshot = worker.get(id);
         } catch (HttpClientErrorException.NotFound ex) {
-            LocalDateTime since = missingSince.computeIfAbsent(run.getId(), key -> now);
+            LocalDateTime since = missingSince.computeIfAbsent(id, key -> now);
             if (now.isBefore(since.plusSeconds(NOT_FOUND_GRACE_SECONDS))) {
                 return;
             }
-            snapshot = Snapshot.failure(id, "执行服务已重启或派发未成功，请核对目标数据后重跑");
+            markUnknown(run.getId(), id);
+            missingSince.remove(id);
+            return;
         }
-        missingSince.remove(run.getId());
+        missingSince.remove(id);
         record(run.getId(), snapshot);
+    }
+
+    private void markUnknown(long id, long execution) {
+        transaction.executeWithoutResult(tx -> {
+            TaskRun run = lockRun(id);
+            if (execution != executionId(run) || !ACTIVE.contains(run.getStatus())) {
+                return;
+            }
+            // 404 不能证明进程已停止。保留最近一次计数和日志，等待人工确认后再释放目标表。
+            run.setStatus("UNKNOWN");
+            appendMessage(run, "执行器找不到该实例，结果待核对。请确认原进程已停止并核对目标数据");
+            require(runs.updateById(run) == 1, "保存待核对状态失败");
+            alerts.taskFinished(run, null);
+        });
+    }
+
+    private static void appendMessage(TaskRun run, String message) {
+        run.setMessage(message);
+        String previous = Objects.toString(run.getLog(), "");
+        run.setLog(previous.isEmpty() ? message : previous + "\n" + message);
     }
 }

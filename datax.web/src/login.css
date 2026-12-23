@@ -1,0 +1,52 @@
+.login {
+  margin: 0;
+  padding: 24px;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(125deg, #eaf2ff, var(--bg) 60%);
+}
+.login-panel {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: min(880px, 100%);
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--paper);
+  box-shadow: 0 16px 58px #172d5d19;
+}
+.login-brand {
+  padding: 44px 0 28px;
+  color: white;
+  background: radial-gradient(ellipse at 70% 100%, #194897, #13213f 80%);
+}
+.login-brand .brand { display: flex; align-items: center; }
+.login-brand h1, .login-brand .brand { margin-left: 11%; }
+.login-brand h1 { margin-top: 23px; font-size: 28px; letter-spacing: 2px; }
+.login-brand .illustration { width: 100%; margin-top: 20px; }
+.login-panel form { display: grid; align-content: center; gap: 21px; padding: clamp(32px, 5vw, 54px); }
+.login-panel h2 { font-size: 22px; margin-bottom: 6px; }
+.login-panel form > .alert { margin: 0; }
+.login-panel .field { gap: 8px; font-size: 14px; }
+.login-input { position: relative; display: flex; align-items: center; }
+.login-input > svg { position: absolute; left: 13px; color: var(--muted); pointer-events: none; }
+.login-input .icon { position: absolute; right: 8px; }
+.login-input input { height: 44px; padding-inline: 39px; font-size: 15px; }
+.login-panel .primary { margin-top: 10px; min-height: 44px; font-size: 15px; }
+.top .logout { margin-left: 16px; padding: 5px 0 5px 16px; }
+.top .logout span { max-width: 13ch; text-overflow: ellipsis; overflow: hidden; }
+.top .logout:hover:not(:disabled) { color: #a7cbff; }
+@media (max-width: 720px) {
+  .login { padding: 15px; }
+  .login-panel { grid-template-columns: minmax(0, 1fr); max-width: 410px; }
+  .login-brand { padding: 24px; display: flex; align-items: center; gap: 14px; }
+  .login-brand .brand, .login-brand h1 { margin: 0; font-size: 18px; letter-spacing: 0; }
+  .login-brand h1 { font-size: 15px; }
+  .login-brand .illustration { display: none; }
+  .login-panel form { padding: 30px 24px; }
+  .top .logout { margin-left: 4px; padding-left: 6px; }
+  .top .logout span { display: none; }
+}
+@media (max-width: 370px) {
+  .top .health { font-size: 0; }
+}

@@ -13,7 +13,6 @@ import com.ndicsh.datax.api.service.TaskRunRecheck;
 import com.ndicsh.datax.api.service.TaskService;
 import com.ndicsh.datax.api.service.WorkerClient;
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,7 +31,6 @@ import static com.ndicsh.datax.api.dto.Result.ok;
 /** 同步任务配置、预检与运行记录接口。 */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class TaskController {
     private final TaskService tasks;
     private final RunService runs;
@@ -40,6 +38,16 @@ public class TaskController {
     private final JobFactory factory;
     private final SqlMappingService sql;
     private final TaskRunRecheck rechecks;
+
+    public TaskController(TaskService tasks, RunService runs, WorkerClient worker, JobFactory factory,
+                          SqlMappingService sql, TaskRunRecheck rechecks) {
+        this.tasks = tasks;
+        this.runs = runs;
+        this.worker = worker;
+        this.factory = factory;
+        this.sql = sql;
+        this.rechecks = rechecks;
+    }
 
     @PostMapping("/tasks/sql-inspection")
     public Result<SqlMappingService.Inspection> inspect(@Valid @RequestBody SqlInput input) {
@@ -79,6 +87,7 @@ public class TaskController {
 
     @PostMapping("/tasks/{id}/runs")
     public Result<TaskRun> start(@PathVariable long id) {
+        tasks.checkManualRun(id);
         return ok(runs.start(id, false));
     }
 
@@ -100,6 +109,11 @@ public class TaskController {
     @PostMapping("/runs/{id}/recheck")
     public Result<TaskRunRecheck.Review> recheck(@PathVariable long id) {
         return ok(rechecks.recheck(id));
+    }
+
+    @PostMapping("/runs/{id}/confirm-stopped")
+    public Result<TaskRun> confirmStopped(@PathVariable long id) {
+        return ok(runs.confirmStopped(id));
     }
 
     @PutMapping("/runs/{id}/cancellation")

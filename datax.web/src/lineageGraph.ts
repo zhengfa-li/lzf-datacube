@@ -1,10 +1,12 @@
-import type { Asset, Task } from './api'
+import type { Asset, Source, Task } from './api'
 import type { Graph as WorkflowGraph } from './workflowGraph'
 
 type Identity = Pick<Asset, 'sourceId' | 'tableName'>
 export interface TableNode extends Identity {
   key: string
   asset?: Asset
+  sourceIds: Set<number>
+  assetIds: Set<number>
   upstream: Map<string, Task[]>
   downstream: Map<string, Task[]>
 }
@@ -18,6 +20,17 @@ export interface Relation {
 }
 export const tableKey = (sourceId: number, table: string) => sourceId + ':' + table
 
+type Endpoints = Pick<Source, 'id' | 'endpointKey'>[]
+
+// 连接账号不同但物理库相同时合并。缺少端点信息时按数据源隔离，保留表名大小写。
+function identity(sources: Endpoints) {
+  const endpoints = new Map(sources.map(s => [s.id, s.endpointKey]))
+  return (id: number, table: string) => {
+    const endpoint = endpoints.get(id)
+    return endpoint ? 'db:' + endpoint + ':' + table : tableKey(id, table)
+  }
+}
+
 export interface DependencyWarning {
   kind: 'WRITE_WRITE' | 'WRITE_READ' | 'REVERSED' | 'EXTERNAL'
   writer: Task
@@ -25,14 +38,15 @@ export interface DependencyWarning {
 }
 
 /** 与血缘图共用表标识和 SQL 来源。只在同一项目的已知任务间分析，不推断未知来源。 */
-export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTables: (task: Task) => string[]) {
+export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTables: (task: Task) => string[], sources: Endpoints = []) {
+  const identify = identity(sources)
   const warnings: DependencyWarning[] = []
   const members = new Map(flow.nodes.flatMap(n => n.type === 'TASK' && n.taskId ? [[n.taskId, n] as const] : []))
   const writers = new Map<string, Task[]>()
   const outgoing = new Map(flow.nodes.map(n => [n.id, [] as string[]]))
   for (const edge of flow.edges) outgoing.get(edge.source)?.push(edge.target)
   for (const task of tasks) {
-    const key = tableKey(task.targetId, task.targetTable)
+    const key = identify(task.targetId, task.targetTable)
     if (!writers.has(key)) writers.set(key, [])
     writers.get(key)!.push(task)
   }
@@ -49,13 +63,13 @@ export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTab
   const before = (a: Task, b: Task) => after.get(a.id)?.has(members.get(b.id)!.id)
   for (const other of tasks) {
     if (!after.has(other.id)) continue
-    for (const writer of writers.get(tableKey(other.targetId, other.targetTable)) ?? []) {
+    for (const writer of writers.get(identify(other.targetId, other.targetTable)) ?? []) {
       if (writer.id < other.id && after.has(writer.id) && !before(writer, other) && !before(other, writer)) {
         warnings.push({ kind: 'WRITE_WRITE', writer, other })
       }
     }
     for (const table of new Set(sourceTables(other))) {
-      const inputs = writers.get(tableKey(other.sourceId, table)) ?? []
+      const inputs = writers.get(identify(other.sourceId, table)) ?? []
       const internal = inputs.some(t => t.id !== other.id && members.has(t.id))
       for (const writer of inputs) {
         if (writer.id === other.id) continue
@@ -72,18 +86,26 @@ export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTab
   return warnings
 }
 
-// 用数据源 ID 和原始表名标识物理表，保留 PostgreSQL 大小写差异。
-export function buildLineage(assets: Asset[], tasks: Task[], sourceTables: (task: Task) => string[]) {
+export function buildLineage(assets: Asset[], tasks: Task[], sourceTables: (task: Task) => string[], sources: Endpoints = []) {
+  const identify = identity(sources)
   const graph: Graph = new Map()
   function table(sourceId: number, tableName: string) {
-    const key = tableKey(sourceId, tableName)
+    const key = identify(sourceId, tableName)
     const existing = graph.get(key)
-    if (existing) return existing
-    const node: TableNode = { key, sourceId, tableName, upstream: new Map(), downstream: new Map() }
+    if (existing) {
+      existing.sourceIds.add(sourceId)
+      return existing
+    }
+    const node: TableNode = { key, sourceId, tableName, sourceIds: new Set([sourceId]), assetIds: new Set(),
+      upstream: new Map(), downstream: new Map() }
     graph.set(key, node)
     return node
   }
-  for (const asset of assets) table(asset.sourceId, asset.tableName).asset = asset
+  for (const asset of assets) {
+    const node = table(asset.sourceId, asset.tableName)
+    node.asset ??= asset
+    node.assetIds.add(asset.id)
+  }
   for (const task of tasks) {
     const target = table(task.targetId, task.targetTable)
     for (const name of new Set(sourceTables(task))) {

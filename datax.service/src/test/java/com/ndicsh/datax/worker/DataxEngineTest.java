@@ -1,8 +1,8 @@
 package com.ndicsh.datax.worker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -18,22 +18,22 @@ class DataxEngineTest {
         Files.createFile(Files.createDirectories(home.resolve("lib")).resolve("datax-core.jar"));
         Path reader = plugin(home, "reader", "mysqlreader");
         Path mysql = plugin(home, "writer", "mysqlwriter");
-        Files.createFile(reader.resolve("mysql-connector-j-8.0.33.jar.candidate"));
-        Files.createFile(mysql.resolve("mysql-connector-j-8.0.33.jar.candidate"));
-        DataxEngine engine = new DataxEngine(new ObjectMapper(), home.toString(), "");
+        Files.createFile(reader.resolve("mysql-connector-j-" + JobValidator.MYSQL_DRIVER_VERSION + ".jar.candidate"));
+        Files.createFile(mysql.resolve("mysql-connector-j-" + JobValidator.MYSQL_DRIVER_VERSION + ".jar.candidate"));
+        DataxEngine engine = new DataxEngine(new JsonMapper(), home.toString(), "");
         assertThat(engine.health("mysqlreader", "mysqlwriter").ready()).isTrue();
         assertThat(engine.health("mysqlreader", "mysqlwriter", "postgresqlwriter").message()).contains("postgresqlwriter");
         Path postgres = plugin(home, "writer", "postgresqlwriter");
         assertThat(engine.health("postgresqlwriter").ready()).isFalse();
-        Files.createFile(postgres.resolve("postgresql-42.7.15.jar.candidate"));
+        Files.createFile(postgres.resolve("postgresql-" + JobValidator.POSTGRES_DRIVER_VERSION + ".jar.candidate"));
         assertThat(engine.health("mysqlreader", "mysqlwriter", "postgresqlwriter").ready()).isTrue();
         assertThat(engine.health("postgresqlreader", "mysqlwriter").ready()).isFalse();
         Path pgReader = plugin(home, "reader", "postgresqlreader");
-        Files.createFile(pgReader.resolve("postgresql-42.7.15.jar.candidate"));
+        Files.createFile(pgReader.resolve("postgresql-" + JobValidator.POSTGRES_DRIVER_VERSION + ".jar.candidate"));
         assertThat(engine.health("postgresqlreader").ready()).isFalse();
         Path pgLibs = Files.createDirectories(pgReader.resolveSibling("libs"));
-        Files.createFile(pgLibs.resolve("postgis-jdbc-2.5.1.jar"));
-        Files.createFile(pgLibs.resolve("postgis-geometry-2.5.1.jar"));
+        Files.createFile(pgLibs.resolve("postgis-jdbc-2025.1.1.jar"));
+        Files.createFile(pgLibs.resolve("postgis-geometry-2025.1.1.jar"));
         assertThat(engine.health("postgresqlreader", "mysqlwriter").ready()).isTrue();
         assertThat(engine.health("postgresqlreader", "postgresqlwriter").ready()).isTrue();
     }
@@ -44,8 +44,8 @@ class DataxEngineTest {
         Files.createFile(Files.createDirectories(home.resolve("lib")).resolve("datax-core.jar"));
         Path versions = plugin(home, "reader", "mysqlreader");
         Path libs = Files.createDirectories(versions.resolveSibling("libs"));
-        Files.createFile(libs.resolve("mysql-connector-j-8.0.33.jar"));
-        DataxEngine engine = new DataxEngine(new ObjectMapper(), home.toString(), "");
+        Files.createFile(libs.resolve("mysql-connector-j-" + JobValidator.MYSQL_DRIVER_VERSION + ".jar"));
+        DataxEngine engine = new DataxEngine(new JsonMapper(), home.toString(), "");
         assertThat(engine.health("mysqlreader").ready()).isFalse();
         Files.delete(versions);
         assertThat(engine.health("mysqlreader").ready()).isTrue();

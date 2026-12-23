@@ -3,6 +3,8 @@ package com.ndicsh.datax.api.dto;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -44,6 +46,7 @@ public record WorkflowGraph(List<Node> nodes, List<Edge> edges) {
                        @NotNull @Min(0) @Max(MAX_COORDINATE) Integer x,
                        @NotNull @Min(0) @Max(MAX_COORDINATE) Integer y,
                        String taskName, Long runId, String status, String message,
+                       @JsonSetter(nulls = Nulls.AS_EMPTY)
                        @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean qualityBlocked,
                        @Valid @JsonInclude(JsonInclude.Include.NON_NULL) External external,
                        @JsonInclude(JsonInclude.Include.NON_NULL) Long externalDeadline) {

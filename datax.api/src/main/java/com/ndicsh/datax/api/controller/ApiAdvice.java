@@ -2,7 +2,8 @@ package com.ndicsh.datax.api.controller;
 
 import com.ndicsh.datax.api.dto.Result;
 import com.ndicsh.datax.api.service.BusinessException;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -13,9 +14,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /** 保留统一响应格式，避免回传数据库、远程服务和请求正文中的敏感信息。 */
-@Slf4j
 @RestControllerAdvice
 public class ApiAdvice {
+    private static final Logger log = LoggerFactory.getLogger(ApiAdvice.class);
 
     @ExceptionHandler(BusinessException.class)
     public Result<Void> handleBusiness(BusinessException e) {

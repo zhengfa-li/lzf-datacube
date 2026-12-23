@@ -1,21 +1,19 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import {
-  Activity, AlertTriangle, Bell, Check, ChevronLeft, ChevronRight, CircleCheck, Clock3, LoaderCircle, RefreshCw,
+  Activity, AlertTriangle, ChevronLeft, ChevronRight, CircleCheck, Clock3, RefreshCw,
 } from 'lucide-react'
-import { reason, request, useQuery } from './api'
-import { Empty, ErrorBox, Grid, Loading } from './ui'
-import { HistoryDate, HistoryPager, HistorySearch, useHistory } from './History'
+import { useQuery } from './api'
+import { Empty, ErrorBox, Grid, Loading, Status } from './ui'
+import { HistoryPager, HistorySearch, InstanceName, useHistory } from './History'
 import type { HistoryPage } from './historyModel'
-import { MissedBackfill } from './Schedule'
 import { count, date, useWorkspace } from './workspace'
 import {
-  aggregate, duration, kinds, shanghaiToday, shiftMonth, weekdayOffset,
-  type Alert, type Day, type InstanceRef, type OperationsData, type Problem,
+  aggregate, duration, rate, shanghaiToday, shiftMonth, weekdayOffset,
+  type Day, type InstanceRef, type OperationsData, type Problem,
 } from './operationsModel'
 import './operations.css'
 
 type Selection = { days: Day[], selected: string, select: (value: string) => void }
-const rate = (value: number | null) => value == null ? '—' : Number(value.toFixed(1)) + '%'
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 
 function Calendar({ days, selected, select, month, today }: Selection & { month: string, today: string }) {
@@ -31,7 +29,7 @@ function Calendar({ days, selected, select, month, today }: Selection & { month:
       {weekdays.map(label => <small key={label}>{label}</small>)}
       {days.map((day, i) => {
         const tip = day.date + ' · 共 ' + day.total + ' 次，成功 ' + day.succeeded +
-          '，失败 ' + day.failed + '，进行中 ' + day.running + '，取消 ' + day.cancelled
+          '，失败 ' + day.failed + '，进行中（含待核对）' + day.running + '，取消 ' + day.cancelled
         return <button key={day.date} className={day.failed ? 'bad' : day.total ? 'has' : ''}
           style={i === 0 ? { gridColumnStart: weekdayOffset(month) + 1 } : undefined}
           title={tip} aria-label={tip} aria-pressed={day.date === selected} aria-current={day.date === today ? 'date' : undefined}
@@ -44,7 +42,7 @@ function Calendar({ days, selected, select, month, today }: Selection & { month:
     <div className="op-breakdown">
       <strong>{focus ? focus.date.slice(5) : '本月合计'}</strong>
       <span>成功 {count(stats.succeeded)}</span><span>失败 {count(stats.failed)}</span>
-      <span>进行中 {count(stats.running)}</span><span>取消 {count(stats.cancelled)}</span>
+      <span>进行中（含待核对）{count(stats.running)}</span><span>取消 {count(stats.cancelled)}</span>
     </div>
   </section>
 }
@@ -108,12 +106,6 @@ function LogLink({ item }: { item: InstanceRef }) {
     {task ? '查看日志' : '查看工作流'}</button>
 }
 
-function Target({ item }: { item: InstanceRef }) {
-  return <><strong className="clip" title={item.name}>{item.name}</strong>
-    <small className="sub">{item.objectType === 'TASK' ? '同步任务' : '工作流'}
-      {item.runId ? ' · 实例 #' + item.runId : ' · 未生成实例'}</small></>
-}
-
 function Failures({ month, selected, clear, version }: {
   month: string, selected: string, clear: () => void, version: number
 }) {
@@ -135,70 +127,9 @@ function Failures({ month, selected, clear, version }: {
     {list.loading ? <Loading /> : list.data && <Grid headers={['异常对象', '开始时间', '异常信息', '操作']}
       empty={!list.data.total && <Empty>当前筛选范围内没有异常记录</Empty>}>
       {list.data.rows.map(r => <tr key={r.objectType + r.runId}>
-        <td><Target item={r} /></td><td>{date(r.startTime)}</td>
-        <td className="op-message">{r.message || '运行失败'}</td>
+        <td><InstanceName item={r} /></td><td>{date(r.startTime)}</td>
+        <td className="op-message"><Status run={r} /> {r.message}</td>
         <td><LogLink item={r} /></td>
-      </tr>)}
-    </Grid>}
-  </>
-}
-
-function Alerts({ version, reload }: { version: number, reload: () => void }) {
-  const { projectId, notify } = useWorkspace()
-  const [kind, choose] = useState('')
-  const [status, filter] = useState('')
-  const [query, search] = useState('')
-  const [day, setDay] = useState('')
-  const [busy, setBusy] = useState<number>()
-  const [error, setError] = useState('')
-  const list = useHistory<HistoryPage<Alert>>('/operations/alerts',
-    { projectId, kind, handled: status ? status === 'done' : undefined, date: day, query }, version, 15000)
-
-  async function handle(id: number) {
-    if (busy != null) return
-    setBusy(id)
-    setError('')
-    try {
-      await request<Alert>('/alerts/' + id + '/handling?projectId=' + projectId, 'PUT')
-      notify('已标记为已处理')
-      reload()
-    } catch (err) {
-      setError(reason(err))
-    } finally {
-      setBusy(undefined)
-    }
-  }
-
-  return <>
-    <div className="toolbar">
-      <HistorySearch set={search} placeholder="搜索名称、实例编号或告警信息" />
-      <select aria-label="告警类型" value={kind} onChange={e => choose(e.target.value)}>
-        <option value="">全部类型</option>
-        {Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select>
-      <select aria-label="处理状态" value={status} onChange={e => filter(e.target.value)}>
-        <option value="">全部状态</option><option value="pending">待处理</option><option value="done">已处理</option>
-      </select>
-      <HistoryDate label="产生日期" value={day} set={setDay} />
-      <small>待处理优先，跨月显示</small>
-      <HistoryPager data={list.data} go={list.go} />
-    </div>
-    <ErrorBox message={error} />
-    <ErrorBox message={list.error} retry={list.reload} />
-    {list.loading ? <Loading /> : list.data && <Grid headers={['类型', '告警对象', '产生时间', '告警信息', '处理状态', '操作']}
-      empty={!list.data.total && <Empty>没有匹配的告警</Empty>}>
-      {list.data.rows.map(a => <tr key={a.id}>
-        <td><span className={'badge ' + (a.kind === 'FAILED' ? 'FAILED' : 'QUEUED')}>{kinds[a.kind]}</span></td>
-        <td><Target item={a} /></td>
-        <td>{date(a.addedTime)}</td><td className="op-message">{a.message || '—'}</td>
-        <td>{a.handled ? <><span className="ok">已处理</span><small className="sub">{date(a.handledTime)}</small></> :
-          <span className="badge dot QUEUED">待处理</span>}</td>
-        <td><div className="actions">{a.kind === 'MISSED' ?
-          <MissedBackfill objectType={a.objectType} objectId={a.objectId} from={a.missedFrom} to={a.missedTo} /> :
-          <LogLink item={a} />}
-          {!a.handled && <button className="link" disabled={busy != null} onClick={() => handle(a.id)}>
-            {busy === a.id ? <LoaderCircle className="spin" size={14} /> : <Check size={14} />}标记已处理</button>}
-        </div></td>
       </tr>)}
     </Grid>}
   </>
@@ -210,8 +141,6 @@ export function Operations({ version }: { version: number }) {
   const current = today.slice(0, 7)
   const [month, setMonth] = useState(current)
   const [selected, chooseDate] = useState('')
-  const [alerts, showAlerts] = useState(false)
-  const records = useRef<HTMLElement>(null)
   const [refresh, bump] = useState(0)
   const reload = () => bump(n => n + 1)
   const query = useQuery<OperationsData>('/operations?summary=true&projectId=' + projectId + '&month=' + month,
@@ -221,7 +150,6 @@ export function Operations({ version }: { version: number }) {
   const stats = aggregate(days)
   function select(value: string) {
     chooseDate(previous => previous === value ? '' : value)
-    showAlerts(false)
   }
   function change(value: string) {
     if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value) || value > '9998-12') return
@@ -248,23 +176,16 @@ export function Operations({ version }: { version: number }) {
           <span className="tile tint-1"><CircleCheck size={20} /></span><span>月成功率<b>{rate(stats.successRate)}</b></span></div>
         <div className="card stat"><span className="tile tint-2"><Clock3 size={20} /></span>
           <span>月平均耗时<b className="op-duration">{duration(stats.averageSeconds)}</b></span></div>
-        <button className="card stat" onClick={() => { showAlerts(true); records.current?.scrollIntoView({ block: 'start' }) }}>
-          <span className="tile tint-3"><Bell size={20} /></span><span>项目待处理告警<b>{count(data.openCount)}</b></span>
-          <ChevronRight className="stat-arrow" size={15} /></button>
+        <div className="card stat"><span className="tile tint-3"><AlertTriangle size={20} /></span>
+          <span>月失败次数<b>{count(stats.failed)}</b></span></div>
       </div>
       <div className="overview-grid op-charts">
         <Calendar days={days} month={month} today={today} selected={selected} select={select} />
         <Trend days={days} selected={selected} select={select} />
       </div>
-      <section className="card op-records" ref={records}>
-        <div className="tabs">
-          <button className={!alerts ? 'active' : ''} onClick={() => showAlerts(false)}><AlertTriangle size={15} />异常列表</button>
-          <button className={alerts ? 'active' : ''} onClick={() => showAlerts(true)}>
-            <Bell size={15} />运维告警{data.openCount > 0 && <span className="badge FAILED">{count(data.openCount)}</span>}
-          </button>
-        </div>
-        {alerts ? <Alerts version={version + refresh} reload={reload} /> :
-          <Failures version={version + refresh} month={month} selected={selected} clear={() => chooseDate('')} />}
+      <section className="card op-records">
+        <div className="toolbar"><h3>异常列表</h3><small>任务失败、待核对和工作流失败</small></div>
+        <Failures version={version + refresh} month={month} selected={selected} clear={() => chooseDate('')} />
       </section>
     </>}
   </div>

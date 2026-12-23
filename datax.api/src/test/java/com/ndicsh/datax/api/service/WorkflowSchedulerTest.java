@@ -1,8 +1,7 @@
 package com.ndicsh.datax.api.service;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.ndicsh.datax.api.dto.WorkflowGraph;
 import com.ndicsh.datax.api.dto.WorkflowGraph.Edge;
 import com.ndicsh.datax.api.dto.WorkflowGraph.External;
@@ -20,8 +19,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -43,13 +44,13 @@ class WorkflowSchedulerTest {
     private final WorkflowRunMapper instances = mock(WorkflowRunMapper.class);
     private final TaskRunMapper taskRuns = mock(TaskRunMapper.class);
     private final RunService runs = mock(RunService.class);
-    private final WorkflowStore store = new WorkflowStore(new ObjectMapper(), workflows, instances);
+    private final WorkflowStore store = new WorkflowStore(new JsonMapper(), workflows, instances);
     private final QualityService quality = mock(QualityService.class);
     private final WorkflowService service = mock(WorkflowService.class);
     private final AlertService alerts = mock(AlertService.class);
     private final WorkflowScheduler scheduler = new WorkflowScheduler(service, store,
             workflows, instances, runs, taskRuns, new TransactionTemplate(mock(PlatformTransactionManager.class)),
-            alerts, quality, new WorkflowUpstream(service, taskRuns, quality));
+            alerts, quality, new WorkflowUpstream(service, taskRuns, quality), 2);
     private final WorkflowRun instance = new WorkflowRun();
     private final Dispatch first = queued(11L);
     private final Dispatch second = queued(12L);
@@ -100,6 +101,19 @@ class WorkflowSchedulerTest {
     }
 
     @Test
+    void sameTableCheckDefersJustOneBranchAndRetriesAfterRelease() {
+        when(runs.reserve(1L, false, true)).thenReturn(null, first);
+        scheduler.tick();
+        assertEquals("READY", branch().status());
+        assertTrue(branch().message().contains("质量检测"));
+        verify(runs).dispatch(second);
+        verify(runs, never()).dispatch(first);
+        when(taskRuns.selectList(any())).thenReturn(List.of(second.run()));
+        scheduler.tick();
+        verify(runs).dispatch(first);
+    }
+
+    @Test
     void missingOutputForBackfillDayBlocksOnlyDependentBranchAndNeverCreatesAChild() {
         configureUpstream(new External(3L, "SAME_DAY", null, true, 10));
         instance.setTriggerType("BACKFILL");
@@ -110,8 +124,9 @@ class WorkflowSchedulerTest {
         when(taskRuns.selectOne(any())).thenAnswer(call -> {
             LambdaQueryWrapper<TaskRun> query = call.getArgument(0);
             String sql = query.getSqlSegment();
-            assertTrue(sql.contains("business_date =") && sql.contains("read_count >") && sql.contains("write_count >"));
-            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(8L, 3L, "SUCCEEDED", day)));
+            assertTrue(sql.contains("business_date =") && sql.contains("ORDER BY id DESC LIMIT 1"));
+            assertTrue(!sql.contains("status") && !sql.contains("read_count") && !sql.contains("write_count"));
+            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(8L, 3L, day)));
             return null;
         });
         scheduler.tick();
@@ -138,7 +153,7 @@ class WorkflowSchedulerTest {
         when(taskRuns.selectOne(any())).thenAnswer(call -> {
             LambdaQueryWrapper<TaskRun> query = call.getArgument(0);
             String sql = query.getSqlSegment();
-            assertTrue(sql.contains("backfill_id IS NULL") && sql.contains("end_time >=") && sql.contains("end_time <="));
+            assertTrue(sql.contains("backfill_id IS NULL") && sql.contains("end_time >=") && sql.contains("end_time IS NULL"));
             return null;
         });
         scheduler.tick();
@@ -160,12 +175,46 @@ class WorkflowSchedulerTest {
     }
 
     @Test
+    void latestIncompleteOrUnusableOutputCannotBeReplacedByAnOlderSuccess() {
+        configureUpstream(new External(3L, "RECENT", 6, true, 1));
+        instance.setTriggerType("MANUAL");
+        TaskRun latest = new TaskRun();
+        latest.setReadCount(3L);
+        latest.setWriteCount(3L);
+        latest.setErrorCount(0L);
+        latest.setConfigVersion(5);
+        latest.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(1));
+        when(taskRuns.selectOne(any())).thenReturn(latest);
+        for (String status : List.of("QUEUED", "RUNNING", "RETRY_WAIT", "UNKNOWN", "CANCELLED", "FAILED")) {
+            latest.setStatus(status);
+            scheduler.tick();
+            assertEquals("WAITING", branch().status());
+        }
+        latest.setStatus("SUCCEEDED");
+        latest.setErrorCount(1L);
+        scheduler.tick();
+        latest.setErrorCount(0L);
+        latest.setWriteCount(0L);
+        scheduler.tick();
+        latest.setWriteCount(3L);
+        latest.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).plusMinutes(1));
+        scheduler.tick();
+        verify(service, never()).matchesUpstream(any(), eq(5));
+        verify(quality, never()).upstreamReady(latest, 3L);
+    }
+
+    @Test
     void waitingUsesNoSlotKeepsItsDeadlineAndReleasesOnlyAfterStrongRulesPass() {
         configureUpstream(new External(3L, "RECENT", 6, true, 1));
         instance.setTriggerType("MANUAL");
         when(taskRuns.selectCount(any())).thenReturn(1L);
         TaskRun output = new TaskRun();
         output.setConfigVersion(5);
+        output.setStatus("SUCCEEDED");
+        output.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(1));
+        output.setReadCount(1L);
+        output.setWriteCount(1L);
+        output.setErrorCount(0L);
         when(taskRuns.selectOne(any())).thenReturn(output);
         when(service.matchesUpstream(any(), eq(5))).thenReturn(true);
         when(quality.upstreamReady(output, 3L)).thenReturn(false, false, true);
@@ -261,6 +310,11 @@ class WorkflowSchedulerTest {
         configureUpstream(new External(3L, "RECENT", 1, true));
         TaskRun output = new TaskRun();
         output.setConfigVersion(5);
+        output.setStatus("SUCCEEDED");
+        output.setEndTime(LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(1));
+        output.setReadCount(1L);
+        output.setWriteCount(1L);
+        output.setErrorCount(0L);
         when(taskRuns.selectOne(any())).thenReturn(output);
         when(service.matchesUpstream(any(), eq(5))).thenReturn(true);
         when(quality.upstreamReady(output, 3L)).thenReturn(false, true);
@@ -312,6 +366,36 @@ class WorkflowSchedulerTest {
     }
 
     @Test
+    void configuredParallelismLimitsDispatch() {
+        var serial = new WorkflowScheduler(service, store, workflows, instances, runs, taskRuns,
+                new TransactionTemplate(mock(PlatformTransactionManager.class)), alerts, quality,
+                new WorkflowUpstream(service, taskRuns, quality), 1);
+        serial.tick();
+        verify(runs).dispatch(first);
+        verify(runs, never()).reserve(2L, false, true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RUNNING", "CANCELLING"})
+    void unknownChildHoldsWorkflowUntilManualConfirmation(String state) {
+        scheduler.tick();
+        instance.setStatus(state);
+        first.run().setStatus("UNKNOWN");
+        second.run().setStatus("SUCCEEDED");
+        when(taskRuns.selectList(any())).thenReturn(List.of(first.run(), second.run()));
+        scheduler.tick();
+        scheduler.tick();
+        assertEquals("UNKNOWN", branch().status());
+        assertEquals(state, instance.getStatus());
+        assertNull(instance.getEndTime());
+        verify(runs, never()).cancel(11L);
+        first.run().setStatus("FAILED");
+        scheduler.tick();
+        assertEquals("CANCELLING".equals(state) ? "CANCELLED" : "FAILED", instance.getStatus());
+        assertEquals("SKIPPED", store.decode(instance.getGraphJson()).nodes().getLast().status());
+    }
+
+    @Test
     void waitsForCapacityAndFinishesOnlyAfterBothBranchesSucceed() {
         when(taskRuns.selectCount(any())).thenReturn(1L, 0L);
         scheduler.tick();
@@ -333,7 +417,7 @@ class WorkflowSchedulerTest {
     void strongRuleHoldsJoinThenBlocksWithoutReversingTheWrite() {
         scheduler.tick();
         first.run().setStatus("SUCCEEDED");
-        first.run().setEndTime(java.time.LocalDateTime.now());
+        first.run().setEndTime(java.time.LocalDateTime.now(SchedulingSql.ZONE));
         second.run().setStatus("SUCCEEDED");
         when(taskRuns.selectList(any())).thenReturn(List.of(first.run(), second.run()));
         when(quality.gate(first.run(), 1L)).thenReturn(QualityService.Gate.PENDING, QualityService.Gate.BLOCKED);
@@ -357,7 +441,7 @@ class WorkflowSchedulerTest {
     void missingStrongResultDoesNotReleaseDependentsAfterRestart() {
         scheduler.tick();
         first.run().setStatus("SUCCEEDED");
-        first.run().setEndTime(java.time.LocalDateTime.now().minusMinutes(2));
+        first.run().setEndTime(java.time.LocalDateTime.now(SchedulingSql.ZONE).minusMinutes(2));
         second.run().setStatus("SUCCEEDED");
         when(taskRuns.selectList(any())).thenReturn(List.of(first.run(), second.run()));
         when(quality.gate(first.run(), 1L)).thenReturn(QualityService.Gate.PENDING);

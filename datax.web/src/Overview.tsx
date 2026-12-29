@@ -18,13 +18,13 @@ export function Welcome() {
     <section className="card hero">
       <div>
         <span className="kicker">DATAX &nbsp; / &nbsp; 数据集成</span>
-        <h1>创建第一个集成项目</h1>
-        <p>在同一项目中管理数据源、分层和同步任务。</p>
-        <Add click={() => show({ kind: 'projects' })}>新建项目</Add>
+        <h1>创建第一个工作空间</h1>
+        <p>在同一工作空间中管理数据源、分层和同步任务。</p>
+        <Add click={() => show({ kind: 'projects' })}>新建工作空间</Add>
       </div>
       <Illustration />
     </section>
-    <h2 className="steps-title">项目创建后</h2>
+    <h2 className="steps-title">工作空间创建后</h2>
     <div className="steps">{intro.map(([Icon, title, detail], i) => <section className="card step" key={title}>
       <div className="row"><span className={'tile tint-' + i}><Icon size={21} /></span>
         <span className="step-num">0{i + 1}</span></div>

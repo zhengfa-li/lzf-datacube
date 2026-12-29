@@ -13,7 +13,7 @@ spring:
   application:
     name: datax.api
   datasource:
-    url: jdbc:mysql://localhost:3306/datax?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    url: jdbc:mysql://localhost:3306/datax?createDatabaseIfNotExist=false&useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
     username: ${DB_USER:root}
     password: ${DB_PASSWORD:}
     hikari:

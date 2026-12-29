@@ -18,7 +18,7 @@ export function Add({ children, click }: { children: ReactNode, click: () => voi
 export function Delete({ resource, item, label }: { resource: Resource, item: Project, label?: string }) {
   const { show, refresh, notify } = useWorkspace()
   return <button className={label ? 'link danger' : 'icon danger'} aria-label={'删除' + item.name} title="删除" onClick={() =>
-    show({ kind: 'confirm', title: '删除' + (resource === 'projects' ? '项目' : labels[resource]),
+    show({ kind: 'confirm', title: '删除' + labels[resource],
       label: '确认删除', danger: true, message: '确认删除「' + item.name + '」？删除后该记录将从列表中移除。',
       action: async () => {
         await request('/' + resource + '/' + item.id, 'DELETE')

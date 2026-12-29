@@ -193,7 +193,7 @@ export function Lineage({ assetId }: { assetId: number }) {
   }
   return <div className="ln-root">
     <div className="page-title"><div><h1>表级血缘</h1>
-      <p>依据本项目的字段映射和 SQL 来源表追溯依赖，包含未登记的任务表。</p></div></div>
+      <p>依据当前工作空间的字段映射和 SQL 来源表追溯依赖，包含未登记的任务表。</p></div></div>
     {!ordered.length ? <section className="card">
       <Empty action={<button className="primary" onClick={() => navigate('tasks')}>前往同步任务</button>}>登记数据表或配置同步任务后即可查看血缘。</Empty>
     </section> : <>

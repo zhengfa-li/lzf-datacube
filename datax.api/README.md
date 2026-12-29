@@ -9,11 +9,12 @@ Java 25、Spring Boot 4.2.1、MyBatis-Plus 3.5.19、Jackson 3、Spring Security�
 | API_PORT | HTTP 端口，默认 8090 |
 | DATAX_ADMIN_USER、DATAX_ADMIN_PASSWORD | 工作台单账号，默认 admin / admin。无用户表或角色配置 |
 | DATAX_PARALLELISM | 工作流并发数，正整数，默认 2。与执行器设置一致 |
-| DB_USER、DB_PASSWORD | 管理库 localhost:3306/datax 的账号和口令，默认 root、空口令 |
+| SPRING_DATASOURCE_URL | 管理库的完整 JDBC 地址，默认连接已有的 `localhost:3306/datax`，不自动建库 |
+| DB_USER、DB_PASSWORD | 管理库账号和口令，默认 root、空口令 |
 | DATAX_WORKER_URL | 执行器基地址，默认 http://127.0.0.1:8091 |
 | DATAX_KEY_FILE | 连接密钥文件，默认 .runtime/source.key。备份时应与数据库分开保存 |
 
-管理库由 `src/main/resources/schema.sql` 自动初始化。升级现有库时会为 `t_task_run` 补充物理目标摘要 `target_key`、自动检测截止时间 `quality_deadline` 和两个轮询所用的普通索引。大表请预留建索引时间，并确保启动账号有相应 DDL 权限。应从本项目目录启动，以使用同一密钥。
+连接已有管理库后，`src/main/resources/schema.sql` 会补齐缺失的表。升级现有库时会为 `t_task_run` 补充物理目标摘要 `target_key`、自动检测截止时间 `quality_deadline` 和两个轮询所用的普通索引。大表请预留建索引时间，并确保启动账号有相应 DDL 权限。应从本项目目录启动，以使用同一密钥。
 
 ## REST 接口
 

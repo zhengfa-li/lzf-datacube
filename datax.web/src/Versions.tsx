@@ -119,7 +119,7 @@ function VersionDialog({ input, close }: { input: Props, close: () => void }) {
           </table>
         </div> : <Empty>两个版本的配置一致</Empty>)}
         <small className="versions-hint">{input.locked ? '运行或补数据期间仅可查看。' : ''}
-          {type === 'TASK' ? '增量位点独立记录，SQL 字符串常量已隐藏。' : '节点任务名称按当前项目显示。'}
+          {type === 'TASK' ? '增量位点独立记录，SQL 字符串常量已隐藏。' : '节点任务名称按当前工作空间显示。'}
           {!fixed && from < latest && to !== latest && ' 回滚会替换当前 V' + latest + '。'}
         </small>
       </div>

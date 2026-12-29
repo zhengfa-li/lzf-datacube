@@ -15,7 +15,8 @@ $target = Join-Path $runtime 'datax'
 $marker = '.datax-demo'
 $pgVersion = '42.7.15'
 $revision = '429f5e19366cd022520e4e48ab9df1e1ff5d840f' # DataX v3.0.9-20261221
-$distribution = "DataX 3.0.9 / JDK 25 / $((Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash)"
+$jdbcValues = Join-Path $PSScriptRoot 'JdbcValues.java'
+$distribution = "DataX 3.0.9 / JDK 25 / $((Get-FileHash -LiteralPath $PSCommandPath).Hash) / $((Get-FileHash -LiteralPath $jdbcValues).Hash)"
 if (Test-Path -LiteralPath $target) {
     if (-not (Test-Path -LiteralPath "$target\$marker" -PathType Leaf)) {
         throw "Existing distribution at $target is not managed by this script. Set DATAX_HOME to use it directly."
@@ -136,6 +137,15 @@ function New-DataxJar([string]$file, [string[]]$packages) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to assemble $file" }
 }
 
+# Fail the build if a different upstream revision no longer has the expected JDBC conversion.
+function Update-DataxSource([string]$text, [string]$before, [string]$after) {
+    if ($text.IndexOf($before, [StringComparison]::Ordinal) -lt 0 -or
+        $text.IndexOf($before, [StringComparison]::Ordinal) -ne $text.LastIndexOf($before, [StringComparison]::Ordinal)) {
+        throw "Unexpected DataX source near '$before'. Use v3.0.9-20261221."
+    }
+    return $text.Replace($before, $after)
+}
+
 $null = New-Item -ItemType Directory -Path "$dist\lib", "$build\plugin", "$build\postgis", "$build\driver", "$build\classes", "$build\src"
 try {
     Write-Host "Preparing DataX from $Source"
@@ -152,6 +162,7 @@ try {
     foreach ($module in $modules) {
         Copy-Item -LiteralPath "$Source\$module\src\main\java\com" -Destination "$build\src" -Recurse -Force
     }
+    Copy-Item -LiteralPath $jdbcValues -Destination "$build\src\com\alibaba\datax\common\element"
     $sourceRoot = "$build\src\"
     $sources = foreach ($file in (Get-ChildItem -Path $sourceRoot -Recurse -File)) {
         $relative = $file.FullName.Substring($sourceRoot.Length)
@@ -160,6 +171,18 @@ try {
             $text = [IO.File]::ReadAllText($file.FullName)
             $adapted = $text.Replace('import org.postgis.PGgeometry;', 'import net.postgis.jdbc.PGgeometry;')
             $adapted = $adapted -replace '(?m)^import com\.alibaba\.datax\.common\.element\.\*;', "import com.alibaba.datax.common.element.*;`nimport com.alibaba.datax.common.element.Record;"
+            if ($file.Name -eq 'CommonRdbmsReader.java') {
+                $adapted = Update-DataxSource $adapted 'new DateColumn(rs.getTime(i))' 'com.alibaba.datax.common.element.JdbcValues.readTime(rs, i, metaData.getColumnTypeName(i), dataBaseType == DataBaseType.MySql)'
+                $adapted = Update-DataxSource $adapted 'new BoolColumn(rs.getBoolean(i))' 'com.alibaba.datax.common.element.JdbcValues.readBoolean(rs, i)'
+            }
+            if ($file.Name -eq 'CommonRdbmsWriter.java') {
+                $adapted = Update-DataxSource $adapted 'switch (columnSqltype) {' @'
+if (com.alibaba.datax.common.element.JdbcValues.bind(preparedStatement, columnIndex + 1, columnSqltype, typeName, column)) {
+                return preparedStatement;
+            }
+            switch (columnSqltype) {
+'@
+            }
             if ($adapted -cne $text) { [IO.File]::WriteAllText($file.FullName, $adapted, $utf8) }
             'src/' + $relative.Replace('\','/')
         }

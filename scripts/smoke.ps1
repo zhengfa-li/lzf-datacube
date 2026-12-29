@@ -1,7 +1,12 @@
-# Opt-in real MySQL / API / DataX smoke test. Creates two uniquely named tables in datax.
+# Opt-in real MySQL / API / DataX smoke test. Use -FixtureDatabase for a separate test schema.
 # Only test records are marked invalid. The audit history and both empty-of-valid-rows tables remain.
 [CmdletBinding()]
-param([switch]$Run, [ValidateRange(1,65535)][int]$FixturePort = 3306, [ValidateRange(1,65535)][int]$ApiPort = 8090)
+param(
+    [switch]$Run,
+    [ValidateRange(1,65535)][int]$FixturePort = 3306,
+    [ValidateRange(1,65535)][int]$ApiPort = 8090,
+    [ValidatePattern('^[A-Za-z0-9_]{1,64}$')][string]$FixtureDatabase = 'datax'
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not $Run) {
@@ -30,7 +35,7 @@ function Invoke-SmokeSql([string]$Statement) {
     $previous = $env:MYSQL_PWD
     try {
         $env:MYSQL_PWD = $dbPassword
-        $rows = & mysql.exe --no-defaults --protocol=tcp --host=127.0.0.1 "--port=$FixturePort" "--user=$dbUser" --connect-timeout=5 --database=datax --batch --skip-column-names --default-character-set=utf8mb4 "--execute=$Statement"
+        $rows = & mysql.exe --no-defaults --protocol=tcp --host=127.0.0.1 "--port=$FixturePort" "--user=$dbUser" --connect-timeout=5 "--database=$FixtureDatabase" --batch --skip-column-names --default-character-set=utf8mb4 "--execute=$Statement"
         if ($LASTEXITCODE -ne 0) { throw "mysql.exe failed (exit $LASTEXITCODE)." }
         return $rows
     } finally {
@@ -88,6 +93,12 @@ function Invoke-SmokeRun([long]$TaskId, [int]$Rows, [string]$ExpectedData, [stri
     Assert-SmokeEqual $run.errorCount 0 'Error count'
     $stored = Invoke-SmokeSql "SELECT GROUP_CONCAT(CONCAT(id,':',payload,':',flags) ORDER BY id) FROM $targetTable WHERE valid=1"
     Assert-SmokeEqual $stored $ExpectedData 'Target values'
+    # Compare in MySQL, including NULLs. JDBC previews can format both sides identically.
+    $mismatches = Invoke-SmokeSql @"
+SELECT COUNT(*) FROM $sourceTable s LEFT JOIN $targetTable t ON t.id=s.id
+WHERE s.valid=1 AND (t.id IS NULL OR NOT (s.elapsed <=> t.elapsed) OR NOT (s.featured <=> t.featured))
+"@
+    Assert-SmokeEqual $mismatches 0 'TIME(6) and nullable BIT(1) mismatches'
     if ($Mark) {
         $task = Invoke-SmokeApi GET "/tasks?projectId=$projectId" | Where-Object { $_.id -eq $TaskId }
         Assert-SmokeEqual $task.watermark $Mark 'Committed watermark'
@@ -97,13 +108,15 @@ function Invoke-SmokeRun([long]$TaskId, [int]$Rows, [string]$ExpectedData, [stri
 
 try {
     $null = Invoke-SmokeApi GET '/projects'
-    Write-Host "Fixture tables in datax: $sourceTable, $targetTable"
+    Write-Host "Fixture tables in ${FixtureDatabase}: $sourceTable, $targetTable"
     foreach ($table in @($sourceTable, $targetTable)) {
         Invoke-SmokeSql @"
 CREATE TABLE $table (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'ID',
   payload VARCHAR(100) NOT NULL COMMENT 'Smoke value',
   flags INT NOT NULL COMMENT 'Smoke flags',
+  elapsed TIME(6) NULL,
+  featured BIT(1) NULL,
   added_by INT NOT NULL DEFAULT 0 COMMENT 'Creator',
   added_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Created',
   last_modified_by INT NOT NULL DEFAULT 0 COMMENT 'Editor',
@@ -114,19 +127,23 @@ CREATE TABLE $table (
 "@
         $createdTables += $table
     }
-    Invoke-SmokeSql "INSERT INTO $sourceTable (id,payload,flags,valid) VALUES (1,'alpha',11,1),(2,'hidden',22,0),(3,'beta',33,1),(9,'future-hidden',99,0)"
+    Invoke-SmokeSql @"
+INSERT INTO $sourceTable (id,payload,flags,valid,elapsed,featured) VALUES
+(1,'alpha',11,1,'19:45:37.654321',1),(2,'hidden',22,0,NULL,0),
+(3,'beta',33,1,'-00:00:00.000001',NULL),(9,'future-hidden',99,0,NULL,0)
+"@
     $project = New-SmokeResource projects @{ name = "Smoke $tag"; description = 'DataX smoke test' }
     $projectId = [long]$project.id
     $source = New-SmokeResource sources @{
         name = "MySQL $tag"; projectId = $projectId; host = '127.0.0.1'; port = $FixturePort
-        username = $dbUser; password = $dbPassword; databaseName = 'datax'; description = ''
+        username = $dbUser; password = $dbPassword; databaseName = $FixtureDatabase; description = ''
     }
     $sourceId = [long]$source.id
     $null = Invoke-SmokeApi POST "/sources/$sourceId/test"
     $tables = @(Invoke-SmokeApi GET "/sources/$sourceId/tables")
     if ($sourceTable -notin $tables -or $targetTable -notin $tables) { throw 'Fixture table discovery failed.' }
     $columns = @(Invoke-SmokeApi GET "/sources/$sourceId/columns?table=$sourceTable")
-    Assert-SmokeEqual $columns.Count 8 'Column count'
+    Assert-SmokeEqual $columns.Count 10 'Column count'
     $preview = @(Invoke-SmokeApi GET "/sources/$sourceId/preview?table=$sourceTable")
     Assert-SmokeEqual (($preview.id | Sort-Object) -join ',') '1,3' 'Preview active rows'
 
@@ -142,7 +159,7 @@ CREATE TABLE $table (
     $taskBody = @{
         projectId = $projectId; name = 'Incremental'; sourceId = $sourceId; targetId = $sourceId
         sourceTable = $sourceTable; targetTable = $targetTable; writeMode = 'update'
-        mappings = @('id', 'payload', 'flags' | ForEach-Object { @{ source = $_; target = $_ } })
+        mappings = @('id', 'payload', 'flags', 'elapsed', 'featured' | ForEach-Object { @{ source = $_; target = $_ } })
         syncMode = 'INCREMENTAL'; watermarkColumn = 'id'; watermark = '0'; channel = 1
         timeoutSeconds = 120; cron = ''; enabled = $false; description = ''
     }
@@ -213,10 +230,10 @@ CREATE TABLE $table (
     Assert-SmokeEqual ($latest | Where-Object taskId -eq $scheduled.id).status 'CANCELLED' 'Last scheduled status'
     Assert-SmokeEqual ($latest | Where-Object taskId -eq $incremental.id).status 'SUCCEEDED' 'Last incremental status'
     Write-Host 'Latest statuses and stale edit protection passed.'
-    Invoke-SmokeSql "INSERT INTO $sourceTable (id,payload,flags) VALUES (4,'gamma',44)"
+    Invoke-SmokeSql "INSERT INTO $sourceTable (id,payload,flags,elapsed,featured) VALUES (4,'gamma',44,'37:05:03.123456',0)"
     Invoke-SmokeRun $incremental.id 1 '1:alpha:11,3:beta:33,4:gamma:44' '4'
 
-    Invoke-SmokeSql "UPDATE $sourceTable SET payload='updated' WHERE id=1 AND valid=1"
+    Invoke-SmokeSql "UPDATE $sourceTable SET payload='updated',elapsed=NULL,featured=NULL WHERE id=1 AND valid=1"
     $taskBody.name = 'Full upsert'
     $taskBody.syncMode = 'FULL'
     $taskBody.watermarkColumn = ''

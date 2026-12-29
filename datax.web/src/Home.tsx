@@ -9,7 +9,7 @@ import { count, date, findName, useWorkspace } from './workspace'
 import './home.css'
 
 const resources: ['projects' | 'sources' | 'tasks' | 'workflows', string, LucideIcon][] = [
-  ['projects', '项目', FolderKanban], ['sources', '数据源', Database],
+  ['projects', '工作空间', FolderKanban], ['sources', '数据源', Database],
   ['tasks', '同步任务', ArrowRightLeft], ['workflows', '工作流', Workflow],
 ]
 
@@ -94,7 +94,7 @@ function Recent({ path, version }: { path: string, version: number }) {
     <div className="toolbar"><h3>最近运行</h3><small>最近启动的 10 个同步任务实例</small></div>
     <ErrorBox message={runs.error} retry={runs.reload} />
     {runs.loading ? <Loading /> : runs.data && <Grid
-      headers={['所属项目', '同步任务', '触发方式', '开始时间', '耗时', '状态', '操作']}
+      headers={['所属工作空间', '同步任务', '触发方式', '开始时间', '耗时', '状态', '操作']}
       empty={!runs.data.length && <Empty>暂无运行记录</Empty>}>
       {runs.data.map(run => <tr key={run.id}>
         <td>{findName(projects, run.projectId)}</td>
@@ -128,11 +128,11 @@ export function Home({ version }: { version: number }) {
     <div className="page-title">
       <div><h1>运行总览</h1><p>按 UTC+8 统计，每 30 秒刷新。</p></div>
       {projects.length ? <label>统计范围
-        <select aria-label="首页项目筛选" value={projectId ?? 0} onChange={e => select(Number(e.target.value))}>
-          <option value={0}>全部项目</option>
+        <select aria-label="首页工作空间筛选" value={projectId ?? 0} onChange={e => select(Number(e.target.value))}>
+          <option value={0}>全部工作空间</option>
           {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-      </label> : <Add click={() => show({ kind: 'projects' })}>新建项目</Add>}
+      </label> : <Add click={() => show({ kind: 'projects' })}>新建工作空间</Add>}
     </div>
     <ErrorBox message={summary.error} retry={summary.reload} />
     {summary.loading ? <Loading /> : data && <>

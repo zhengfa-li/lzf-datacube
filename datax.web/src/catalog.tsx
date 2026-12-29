@@ -4,6 +4,7 @@ import { matches, useWorkspace, findName, date, type Panel } from './workspace'
 import { databaseLabel, dbLabel, reason, request, tablePath, tables, taskSources, useQuery, type Asset, type Column, type Source, type Task } from './api'
 import { Add, Delete, Empty, ErrorBox, Field, Grid, Loading, Modal, SearchBox, SourceSelect, TableSelect, useSave } from './ui'
 import { BatchButton } from './batch'
+import { tableIdentity } from './lineageGraph'
 import { confirmationKey, sourceEndpoint, watermarkChoices, type CursorChoices, type SourceImpact } from './sourceImpact'
 import { CursorFields } from './WatermarkChoice'
 
@@ -46,7 +47,7 @@ export function CatalogEditor({ panel }: { panel: CatalogPanel }) {
   const blocked = moving && (!impact.data || !!impact.error || impact.busy || impact.data.busy
     || !decisions || (!!key && confirmed !== key))
   const save = useSave(panel.kind, item)
-  const names = { projects: '项目', sources: '数据源', layers: '分层', assets: '数据表' }
+  const names = { projects: '工作空间', sources: '数据源', layers: '分层', assets: '数据表' }
   const label = names[panel.kind]
 
   async function submit() {
@@ -77,7 +78,7 @@ export function CatalogEditor({ panel }: { panel: CatalogPanel }) {
   return <Modal title={(item ? '编辑' : panel.kind === 'assets' ? '登记' : '新建') + label} submit={submit}
     disabled={blocked || (panel.kind === 'assets' && (!layerId || !list.data?.includes(tableName)))}>
     <div className="form-grid">
-      {panel.kind === 'projects' && !item && <p className="note full">新项目会自动创建 ODS、DWD、DIM、DWS、ADS 五个分层，可在「数据分层」中调整。</p>}
+      {panel.kind === 'projects' && !item && <p className="note full">新建工作空间时，系统会自动创建 ODS、DWD、DIM、DWS、ADS 五个分层，可在「数据分层」中调整。</p>}
       {panel.kind === 'sources' && <Field title="数据库类型" required hint={source ? '如需更换类型，请新建数据源。' : undefined}>
         <select value={dbType} disabled={!!source} onChange={e => {
           const type = e.target.value as Source['dbType']
@@ -164,14 +165,17 @@ export function Projects() {
   const [query, search] = useState('')
   const rows = projects.filter(p => matches(query, p.name, p.description))
   return <section className="card">
-    <div className="toolbar"><SearchBox value={query} set={search} placeholder="搜索项目名称或说明" /><span className="total">{rows.length} 个项目</span></div>
-    <Grid headers={['项目名称', '说明', '创建时间', '更新时间', '操作']} empty={!rows.length && <Empty>未找到相关项目</Empty>}>
+    <div className="toolbar"><SearchBox value={query} set={search} placeholder="搜索工作空间名称或说明" /><span className="total">{rows.length} 个工作空间</span></div>
+    <Grid headers={['工作空间名称', '说明', '创建时间', '更新时间', '操作']}
+      empty={!rows.length && (query.trim()
+        ? <Empty action={<button type="button" onClick={() => search('')}>清除搜索</button>}>未找到匹配的工作空间</Empty>
+        : <Empty>暂无工作空间</Empty>)}>
       {rows.map(p => <tr key={p.id}>
         <td><button className="link name" onClick={() => selectProject(p.id)}>{p.name}</button>
-          {p.id === projectId && <span className="badge blue">当前项目</span>}</td>
+          {p.id === projectId && <span className="badge blue">当前工作空间</span>}</td>
         <td><span className="clip" title={p.description}>{p.description || '—'}</span></td>
         <td>{date(p.addedTime)}</td><td>{date(p.lastModifiedTime)}</td>
-        <td><div className="actions"><button className="link" onClick={() => selectProject(p.id)}>进入</button>
+        <td><div className="actions"><button className="link" onClick={() => selectProject(p.id)}>概览</button>
           <button className="link" onClick={() => show({ kind: 'projects', item: p })}>编辑</button><Delete resource="projects" item={p} /></div></td>
       </tr>)}
     </Grid>
@@ -266,14 +270,16 @@ function Lineage({ tasks }: { tasks: Task[] }) {
 }
 
 export function Schema({ panel }: { panel: Extract<Panel, { kind: 'schema' }> }) {
-  const { assets, tasks, show } = useWorkspace()
+  const { assets, sources, tasks, show } = useWorkspace()
   const { source, table } = panel
   const list = useQuery<string[]>(tables(source.id))
   const [selected, select] = useState(table)
   const [tab, switchTab] = useState(0)
   const value = selected || list.data?.[0] || ''
-  const linked = tasks.filter(t => (t.sourceId === source.id && taskSources(t).includes(value))
-    || (t.targetId === source.id && t.targetTable === value))
+  const identify = tableIdentity(sources)
+  const current = identify(source.id, value)
+  const linked = tasks.filter(t => identify(t.targetId, t.targetTable) === current
+    || taskSources(t).some(name => identify(t.sourceId, name) === current))
   const asset = assets.find(a => a.sourceId === source.id && a.tableName === value)
   return <Modal size="wide" title={'表详情 · ' + source.name}
     actions={value && <button type="button" className="primary" onClick={() =>

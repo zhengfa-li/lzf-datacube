@@ -59,7 +59,7 @@ export function HomeAlerts({ version, projectId, pending }: {
     </div>
     <ErrorBox message={error} />
     <ErrorBox message={list.error} retry={list.reload} />
-    {list.loading ? <Loading /> : list.data && <Grid headers={['类型', '所属项目', '告警对象', '产生时间', '告警信息', '处理状态', '操作']}
+    {list.loading ? <Loading /> : list.data && <Grid headers={['类型', '所属工作空间', '告警对象', '产生时间', '告警信息', '处理状态', '操作']}
       empty={!list.data.total && <Empty>没有匹配的告警</Empty>}>
       {list.data.rows.map(a => <tr key={a.id}>
         <td><span className={'badge ' + (a.kind === 'FAILED' ? 'FAILED' : 'QUEUED')}>{kinds[a.kind]}</span></td>

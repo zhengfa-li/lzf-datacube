@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import {
-  House, ArrowRightLeft, Boxes, CheckCircle2, ChevronDown, ChevronRight, CircleAlert,
-  Database, FileSpreadsheet, FolderKanban, History, Layers3, LayoutDashboard, Menu, Plus,
-  Activity, LogOut, Network, RefreshCw, Workflow, X, type LucideIcon,
-} from 'lucide-react'
+import { ArrowLeft, CheckCircle2, CircleAlert, LogOut, Menu, RefreshCw, X } from 'lucide-react'
 import { logout, reason, useQuery, type Asset, type Health, type Layer, type Project, type RunSummary, type Source, type Task } from './api'
 import { Context, labels, useWorkspace, type Page, type Panel, type ProjectTarget, type Workspace } from './workspace'
 import { Assets, CatalogEditor, Layers, Projects, Schema, Sources } from './catalog'
@@ -13,6 +9,7 @@ import { SchemaCheck } from './batchSchema'
 import { Job, RunLog, Runs, TaskEditor, Tasks } from './tasks'
 import { Add, Confirm, ErrorBox, Loading, Modal } from './ui'
 import './style.css'
+import { Breadcrumb, isGlobalPage, Navigation, WorkspaceSwitcher } from './Navigation'
 import { Mark } from './Brand'
 import { SessionGate } from './Login'
 import { Home } from './Home'
@@ -22,26 +19,27 @@ import { Workflows } from './workflows'
 import { Operations } from './Operations'
 import { Lineage } from './Lineage'
 
-const nav: Array<{ title: string, items: [Page, LucideIcon][] }> = [
-  { title: '工作空间', items: [['overview', LayoutDashboard], ['projects', FolderKanban]] },
-  { title: '数据管理', items: [['sources', Database], ['layers', Layers3], ['assets', FileSpreadsheet], ['lineage', Network]] },
-  { title: '数据集成', items: [['tasks', ArrowRightLeft], ['workflows', Workflow]] },
-  { title: '运维管理', items: [['operations', Activity], ['runs', History]] },
-]
 const addLabel = {
-  projects: '新建项目', sources: '新建数据源', assets: '登记表', layers: '新建分层', tasks: '新建任务',
+  projects: '新建工作空间', sources: '新建数据源', assets: '登记表', layers: '新建分层', tasks: '新建任务',
 }
 
-function Content({ page, filter, version }: { page: Exclude<Page, 'home'>, filter: number, version: number }) {
-  const { project, sources, layers, show } = useWorkspace()
+function Content({ page, filter, version, onDetail }: {
+  page: Exclude<Page, 'home'>, filter: number, version: number, onDetail: (title: string) => void
+}) {
+  const { project, sources, layers, show, navigate } = useWorkspace()
   const [selectedLayer, setSelectedLayer] = useState(filter)
   const layerId = layers.some(layer => layer.id === selectedLayer) ? selectedLayer : 0
-  if (page === 'workflows') return <Workflows version={version} initialRunId={filter} />
+  if (page === 'workflows') return <Workflows version={version} initialRunId={filter} onDetail={onDetail} />
   if (page === 'operations') return <Operations version={version} />
   if (page === 'lineage') return <Lineage assetId={filter} />
   const create = page === 'overview' ? sources.length ? 'tasks' : 'sources' : page
   return <>
-    <div className="page-title"><div><h1>{page === 'overview' ? project?.name : labels[page]}</h1>
+    <div className="page-title"><div>
+      {page === 'overview' ? <div className="overview-title">
+        <button className="icon" title="返回工作空间列表" aria-label="返回工作空间列表"
+          onClick={() => navigate('projects')}><ArrowLeft size={19} /></button>
+        <h1>{project?.name}</h1>
+      </div> : <h1>{labels[page]}</h1>}
       {page === 'overview' && project?.description && <p>{project.description}</p>}</div>
       {create !== 'runs' && <Add click={() => show(create === 'assets' ? { kind: 'assets', layerId } : { kind: create })}>{addLabel[create]}</Add>}
     </div>
@@ -72,8 +70,10 @@ function Editor({ panel }: { panel: Panel }) {
 const storageKey = 'datax.web.project'
 function App({ username }: { username: string }) {
   const [signingOut, setSigningOut] = useState(false)
-  const [hash, setHash] = useState(location.hash)
-  const [collapsed, collapse] = useState(false)
+  const [{ hash, visit }, setRoute] = useState(() => ({ hash: location.hash, visit: 0 }))
+  const [detail, setDetail] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuToggle = useRef<HTMLButtonElement>(null)
   const [panel, show] = useState<Panel | null>(null)
   const [toast, setToast] = useState<{ message: string, error?: boolean }>()
   const [selection, select] = useState(() => Number(localStorage.getItem(storageKey)))
@@ -89,19 +89,36 @@ function App({ username }: { username: string }) {
   const [segment = '', param] = hash.slice(1).split('/')
   const page = Object.hasOwn(labels, segment) ? segment as Page : 'home'
   const filter = Number(param) || 0
+  // 编辑器、运行历史和列表可能共用一个地址。显式导航时重置页面局部状态，普通刷新保留。
+  const enterPage = useCallback((nextHash: string) => {
+    setRoute(previous => ({ hash: nextHash, visit: previous.visit + 1 }))
+    setDetail('')
+    show(null)
+    setMenuOpen(false)
+    window.scrollTo(0, 0)
+  }, [])
   useEffect(() => {
     function changePage() {
       if (!canLeaveWorkflow()) {
         history.replaceState(history.state, '', location.pathname + location.search + hash)
         return
       }
-      setHash(location.hash)
-      show(null)
-      collapse(false)
+      enterPage(location.hash)
     }
     window.addEventListener('hashchange', changePage)
     return () => window.removeEventListener('hashchange', changePage)
-  }, [canLeaveWorkflow, hash])
+  }, [canLeaveWorkflow, enterPage, hash])
+  useEffect(() => {
+    if (!menuOpen) return
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+        menuToggle.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => window.removeEventListener('keydown', dismiss)
+  }, [menuOpen])
   useEffect(() => {
     if (!toast) return
     const timer = window.setTimeout(() => setToast(undefined), toast.error ? 6500 : 3200)
@@ -110,32 +127,37 @@ function App({ username }: { username: string }) {
   const projects = useQuery<Project[]>('/projects', version, page === 'home' ? 30000 : undefined)
   const project = projects.data?.find(p => p.id === selection) || projects.data?.[0]
   const projectId = project?.id || 0
-  // 首页按项目聚合，只有查看实例或补跑时才需要载入所属项目的配置。
-  const needsProject = page !== 'home' || (panel && panel.kind !== 'projects')
+  // 全局页面不依赖当前工作空间的资源，只有从首页打开实例或补跑时才加载相关配置。
+  const needsProject = !isGlobalPage(page) || panel?.kind === 'log' || panel?.kind === 'missed'
   const query = (resource: string) => needsProject && projectId ? '/' + resource + '?projectId=' + projectId : ''
   const health = useQuery<Health>(page === 'home' ? '' : '/health', version, 20000)
   const sources = useQuery<Source[]>(query('sources'), version)
-  const layers = useQuery<Layer[]>(page === 'home' ? '' : query('layers'), version)
-  const assets = useQuery<Asset[]>(page === 'home' ? '' : query('assets'), version)
+  const layers = useQuery<Layer[]>(isGlobalPage(page) ? '' : query('layers'), version)
+  const assets = useQuery<Asset[]>(isGlobalPage(page) ? '' : query('assets'), version)
   const tasks = useQuery<Task[]>(query('tasks'), version, page === 'tasks' ? 7500 : undefined)
   const latest = useQuery<RunSummary[]>(page === 'tasks' || page === 'overview' ? query('runs/latest') : '', version, 4500)
   const list = [projects, sources, layers, assets, tasks, latest]
   const errors = list.find(q => q.error)?.error
-  function navigate(page: Page, filter?: number) {
-    location.hash = page + (filter ? '/' + filter : '')
-    collapse(false)
+  function openPage(destination: Page, id?: number) {
+    const nextHash = '#' + destination + (id ? '/' + id : '')
+    if (location.hash !== nextHash) history.pushState(null, '', nextHash)
+    enterPage(nextHash)
+  }
+  function navigate(destination: Page, id?: number) {
+    if (canLeaveWorkflow()) openPage(destination, id)
   }
   function selectProject(id: number, target?: ProjectTarget) {
-    if (!canLeaveWorkflow()) return
     if (target && !projects.data?.some(p => p.id === id)) {
-      setToast({ message: '未找到记录所属项目，请刷新后重试。', error: true })
+      setToast({ message: '未找到对应的工作空间，请刷新后重试。', error: true })
       projects.reload()
       return
     }
+    if (!canLeaveWorkflow()) return
     localStorage.setItem(storageKey, String(id))
     select(id)
-    if (!target) navigate('overview')
-    else if (target.kind === 'workflow-run') navigate('workflows', target.id)
+    if (!target) openPage('overview')
+    else if (target.kind === 'switch') openPage(isGlobalPage(page) ? 'overview' : page)
+    else if (target.kind === 'workflow-run') openPage('workflows', target.id)
     else show(target)
   }
   async function signOut() {
@@ -160,9 +182,11 @@ function App({ username }: { username: string }) {
   const tip = health.error || health.data?.message || '正在检查服务状态'
   return <Context.Provider value={value}>
     <header className="top">
-      <button className="mobile-toggle" aria-label="切换菜单" onClick={() => collapse(!collapsed)}><Menu size={20} /></button>
-      <button className="brand" onClick={() => navigate('home')}><Mark />DataX</button>
+      <button ref={menuToggle} className="mobile-toggle" aria-label="切换菜单" aria-controls="workspace-sidebar"
+        aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>{menuOpen ? <X size={20} /> : <Menu size={20} />}</button>
+      <button className="brand" title="返回运行总览" onClick={() => navigate('home')}><Mark />DataX</button>
       <span className="brand-label">数据集成工作台</span>
+      <WorkspaceSwitcher loading={projects.loading} />
       <span className="spacer" />
       {page !== 'home' && <button className={'health' + (ready ? ' online' : '')} title={tip} onClick={() => {
         health.reload()
@@ -171,35 +195,20 @@ function App({ username }: { username: string }) {
       <button className="logout" title={'退出登录 · ' + username} aria-label="退出登录" disabled={signingOut} onClick={signOut}>
         <span>{username}</span><LogOut size={16} />退出</button>
     </header>
-    {collapsed && <button className="scrim" aria-label="收起菜单" onClick={() => collapse(false)} />}
-    <aside className={collapsed ? 'open' : ''}>
-      <nav>
-        <button onClick={() => navigate('home')} aria-current={page === 'home' ? 'page' : undefined}>
-          <House size={17} />首页</button>
-        <div className="project-switch"><Boxes size={18} />
-          <select aria-label="切换项目" disabled={!project} value={projectId} onChange={e => selectProject(Number(e.target.value))}>
-            {!project && <option value="0">暂无项目</option>}
-            {projects.data?.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select><ChevronDown size={14} /></div>
-        {nav.map(group => <div className="group" key={group.title}>
-          <small>{group.title}</small>
-          {group.items.map(([id, Icon]) => <button key={id} onClick={() => navigate(id)}
-            aria-current={page === id ? 'page' : undefined} disabled={!project && id !== 'projects' && id !== 'overview'}>
-            <Icon size={17} />{labels[id]}</button>)}
-        </div>)}
-      </nav>
-      <button className="create-project" onClick={() => { collapse(false); show({ kind: 'projects' }) }}><Plus size={16} />新建项目</button>
+    {menuOpen && <button className="scrim" aria-label="收起菜单" onClick={() => setMenuOpen(false)} />}
+    <aside id="workspace-sidebar" className={menuOpen ? 'open' : ''}>
+      <Navigation page={page} />
     </aside>
     <main>
-      <div className="crumb"><span>数据集成</span><ChevronRight size={13} /><strong>{labels[page]}</strong>
+      <div className="crumb"><Breadcrumb page={page} detail={detail} />
         <span className="spacer" /><button className="icon" onClick={refresh} title="刷新" aria-label="刷新">
           <RefreshCw size={16} className={projects.busy ? 'spin' : ''} /></button>
       </div>
       <div className="content">
         <ErrorBox message={errors} retry={refresh} />
-        {projects.loading ? <Loading /> : !projects.data ? null : page === 'home' ? <Home version={version} /> :
+        {projects.loading ? <Loading /> : !projects.data ? null : page === 'home' ? <Home key={visit} version={version} /> :
           page !== 'projects' && list.some(q => q.loading) ? <Loading /> : !project ? <Welcome /> :
-            <Content page={page} filter={filter} version={version} key={hash + ':' + projectId} />}
+            <Content page={page} filter={filter} version={version} onDetail={setDetail} key={visit + ':' + projectId} />}
       </div>
     </main>
     {panel && (panel.kind === 'missed' && (tasks.loading || tasks.error)

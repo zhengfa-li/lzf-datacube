@@ -30,6 +30,10 @@ java -jar .\target\datax.service.jar
 
 MySQL 默认驱动为 `26.10.0`，适用于 MySQL 8.4 及以上。旧环境可在仓库根目录执行 `.\mvnw.cmd -Plegacy-mysql clean verify`，统一将 API 与执行器切换到原版驱动 `8.0.33`。PostgreSQL 驱动为 `42.7.15`，读取插件包含 PostGIS JDBC 和 Geometry `2025.1.1`。
 
+准备脚本将 [JdbcValues.java](scripts/JdbcValues.java) 编入 DataX 核心包，使 MySQL 和 PostgreSQL 之间的无时区 `TIME` 同步保留微秒，并区分布尔值 `NULL` 和 `false`。目标列需具备相应精度。MySQL 负时长和超过 24 小时的时长可同步到 MySQL 的 `TIME` 列，PostgreSQL 的 `time` 列无法表示这类时长。
+
+升级时请在停止执行器后重新运行准备脚本。脚本会检测适配代码的变化并重建托管目录。自定义 `DATAX_HOME` 时，需指向包含该适配的构建。已写入的数据需从源端重新同步才能恢复丢失的精度或空值。
+
 PostgreSQL 使用 `currentSchema` 指定模式，表名和列名采用双引号。更新写入时，API 将目标表主键列放入 `uniqueIndexColumn`，映射须覆盖全部主键和至少一个非主键列。遇到冲突时更新映射中的非主键列。同步账号密码须非空。
 
 字段模式使用单表、列和过滤条件。SQL 模式在 mysqlreader 或 postgresqlreader 的 connection 中使用 querySql，可以关联同库同模式下的多张来源表，按结果列顺序写入一个目标表。执行器独立解析只读 SELECT，校验 API 为有效数据生成的派生表、函数、插件、连接参数和目标列，禁止脚本和写操作。工作流依赖由 API 管理。任务运行期间会在系统临时目录保存包含连接凭据的作业文件，进程结束后清理。仅保留执行阶段、行数和分类错误，不回传原始日志或数据行。

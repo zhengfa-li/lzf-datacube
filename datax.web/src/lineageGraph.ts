@@ -23,7 +23,7 @@ export const tableKey = (sourceId: number, table: string) => sourceId + ':' + ta
 type Endpoints = Pick<Source, 'id' | 'endpointKey'>[]
 
 // 连接账号不同但物理库相同时合并。缺少端点信息时按数据源隔离，保留表名大小写。
-function identity(sources: Endpoints) {
+export function tableIdentity(sources: Endpoints) {
   const endpoints = new Map(sources.map(s => [s.id, s.endpointKey]))
   return (id: number, table: string) => {
     const endpoint = endpoints.get(id)
@@ -39,7 +39,7 @@ export interface DependencyWarning {
 
 /** 与血缘图共用表标识和 SQL 来源。只在同一项目的已知任务间分析，不推断未知来源。 */
 export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTables: (task: Task) => string[], sources: Endpoints = []) {
-  const identify = identity(sources)
+  const identify = tableIdentity(sources)
   const warnings: DependencyWarning[] = []
   const members = new Map(flow.nodes.flatMap(n => n.type === 'TASK' && n.taskId ? [[n.taskId, n] as const] : []))
   const writers = new Map<string, Task[]>()
@@ -87,7 +87,7 @@ export function dependencyWarnings(flow: WorkflowGraph, tasks: Task[], sourceTab
 }
 
 export function buildLineage(assets: Asset[], tasks: Task[], sourceTables: (task: Task) => string[], sources: Endpoints = []) {
-  const identify = identity(sources)
+  const identify = tableIdentity(sources)
   const graph: Graph = new Map()
   function table(sourceId: number, tableName: string) {
     const key = identify(sourceId, tableName)

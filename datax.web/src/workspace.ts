@@ -3,7 +3,7 @@ import type { Asset, Health, Layer, Project, Run, RunSummary, Source, Task } fro
 import type { Graph } from './workflowGraph'
 
 export const labels = {
-  home: '首页', overview: '项目概览', projects: '项目管理', sources: '数据源', assets: '数据目录',
+  home: '运行总览', overview: '概览', projects: '工作空间', sources: '数据源', assets: '数据目录',
   layers: '数据分层', tasks: '同步任务', workflows: '工作流', runs: '运行记录',
   operations: '运维中心', lineage: '数据血缘',
 }
@@ -22,7 +22,7 @@ export type Panel =
   | { kind: 'missed', objectType: 'TASK' | 'WORKFLOW', objectId: number, from: string, to: string }
   | { kind: 'confirm', title: string, message: string, label: string, danger?: boolean, workflow?: Graph, action: () => Promise<void> }
 
-export type ProjectTarget = Extract<Panel, { kind: 'log' | 'missed' }> | { kind: 'workflow-run', id: number }
+export type ProjectTarget = Extract<Panel, { kind: 'log' | 'missed' }> | { kind: 'workflow-run', id: number } | { kind: 'switch' }
 
 export interface Workspace {
   projectId: number

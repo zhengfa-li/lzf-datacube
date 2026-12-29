@@ -429,11 +429,19 @@ function FlowHistory({ screen, version, back }: { screen: Extract<Screen, { page
   </>
 }
 
-export function Workflows({ version, initialRunId }: { version: number, initialRunId?: number }) {
+export function Workflows({ version, initialRunId, onDetail }: {
+  version: number, initialRunId?: number, onDetail: (title: string) => void
+}) {
   const { projectId, show, notify, navigate } = useWorkspace()
   const [jump, setJump] = useState(initialRunId)
   const linked = useQuery<WorkflowRun>(jump ? '/workflow-runs/' + jump : '')
   const [screen, open] = useState<Screen>({ page: 'list' })
+  useEffect(() => {
+    const title = screen.page === 'edit' ? (screen.flow ? '编辑工作流' : '新建工作流')
+      : screen.page === 'history' ? '运行历史' : ''
+    onDetail(title)
+    if (title) window.scrollTo(0, 0)
+  }, [screen, onDetail])
   const [checking, check] = useState<Workflow>()
   const [query, search] = useState('')
   const flows = useQuery<Workflow[]>('/workflows?projectId=' + projectId, version, screen.page === 'list' ? 20000 : undefined)
@@ -447,7 +455,7 @@ export function Workflows({ version, initialRunId }: { version: number, initialR
     const flow = flows.data.find(f => f.id === linked.data?.workflowId)
     if (linked.data?.projectId === projectId) {
       open({ page: 'history', id: linked.data.workflowId, name: flow?.name ?? linked.data.workflowName, runId: jump, flow })
-    } else notify(linked.error || '对应工作流不属于当前项目', true)
+    } else notify(linked.error || '对应工作流不属于当前工作空间', true)
     setJump(undefined)
   }, [jump, flows.data, linked.data, linked.error, projectId, notify])
   const back = () => initialRunId ? navigate('workflows') : open({ page: 'list' })

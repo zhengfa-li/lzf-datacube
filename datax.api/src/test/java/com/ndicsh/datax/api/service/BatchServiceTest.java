@@ -161,6 +161,20 @@ class BatchServiceTest {
     }
 
     @Test
+    void batchDdlPreservesDefaultPostgresFractionalPrecisionOnMysql() {
+        var columns = List.of(fields.getFirst(),
+                new Column("placed_at", "timestamp without time zone", false, false, ""),
+                new Column("cutoff", "time without time zone", false, false, ""));
+        var layout = BatchDdl.create(source, "orders", columns);
+        assertThat(layout.ddl()).contains("`placed_at` DATETIME(6) NOT NULL", "`cutoff` TIME(6) NOT NULL");
+        assertThat(MappingCompatibility.risk(columns.get(1), layout.columns().get(1))).isEmpty();
+        assertThat(BatchDdl.targetType("timestamp(0) without time zone", false)).isEqualTo("DATETIME(0)");
+        assertThat(BatchDdl.targetType("time(3) without time zone", false)).isEqualTo("TIME(3)");
+        assertThat(BatchDdl.targetType("timestamp", false)).isEqualTo("DATETIME");
+        assertThat(BatchDdl.targetType("time", false)).isEqualTo("TIME");
+    }
+
+    @Test
     void generatedIdFollowsTargetDialectAndPreservesPostgresNaturalKey() {
         var natural = List.of(new Column("code", "varchar(20)", false, true, ""));
         var pg = BatchDdl.create(target, "items", natural);

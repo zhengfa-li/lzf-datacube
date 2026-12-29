@@ -62,13 +62,18 @@ $branches = foreach ($edge in $instance.edges) {
     if ($child.startTime -lt $parent.endTime) { throw "Run $($child.id) started before $($parent.id) finished" }
     if ($edge.target -ceq $join.id) { $parent }
 }
-# At most two branches run concurrently. Extra branches can wait for a free worker.
+# Extra branches can wait for a free worker. A single worker runs the branches in sequence.
 $parallel = $false
 $lastEnd = $null
 foreach ($branch in $branches | Sort-Object startTime) {
     if ($lastEnd -and $branch.startTime -lt $lastEnd) { $parallel = $true }
     if (!$lastEnd -or $branch.endTime -gt $lastEnd) { $lastEnd = $branch.endTime }
 }
-if (!$parallel) { throw 'Expected overlapping upstream task intervals' }
+if (@($branches).Count -lt 2) { throw 'Expected multiple upstream tasks' }
+$execution = 'parallel'
+if (!$parallel) {
+    if ((Read-DataxDemo 'health').parallelism -ne 1) { throw 'Expected overlapping upstream task intervals' }
+    $execution = 'single-worker sequential'
+}
 $byNode.Values | Sort-Object id | Select-Object id,taskName,status,startTime,endTime,readCount,writeCount | Format-Table
-Write-Output "Workflow #$($instance.id) verified. $(@($branches).Count) upstream tasks, parallel execution, join, 6 customers, 12 orders, total $amount."
+Write-Output "Workflow #$($instance.id) verified. $(@($branches).Count) upstream tasks, $execution execution, join, 6 customers, 12 orders, total $amount."

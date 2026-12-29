@@ -118,6 +118,10 @@ final class BatchDdl {
         Matcher time = TIME.matcher(type);
         if (time.matches()) {
             String base = "time".equals(time.group(1)) ? "TIME" : pg ? "TIMESTAMP" : "DATETIME";
+            // PostgreSQL 未标精度的时间列能存 6 位小数秒，MySQL 省略精度时只保留整秒。
+            if (time.group(2) == null && time.group(3) != null) {
+                return base + "(6)";
+            }
             return base + (time.group(2) == null ? "" : time.group(2));
         }
         return switch (type) {
